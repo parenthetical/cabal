@@ -695,20 +695,21 @@ startInterpreter verbosity progdb comp platform packageDBs = do
 -- | Build a foreign library
 buildFLib
   :: Verbosity
+  -> BuildFlags
   -> Flag ParStrat
   -> PackageDescription
   -> LocalBuildInfo
   -> ForeignLib
   -> ComponentLocalBuildInfo
   -> IO ()
-buildFLib v numJobs pkg lbi flib clbi =
+buildFLib v flags numJobs pkg lbi flib clbi =
   GHC.build numJobs (verbosityHandles v) pkg $
     PreBuildComponentInputs
       { buildingWhat =
           BuildNormal $
-            mempty
+            flags
               { buildCommonFlags =
-                  mempty{setupVerbosity = toFlag $ verbosityFlags v}
+                  (buildCommonFlags flags){setupVerbosity = toFlag $ verbosityFlags v}
               }
       , localBuildInfo = lbi
       , targetInfo = TargetInfo clbi (CFLib flib)
@@ -734,20 +735,21 @@ replFLib verbHandles replFlags njobs pkg lbi flib clbi =
 -- | Build an executable with GHC.
 buildExe
   :: Verbosity
+  -> BuildFlags
   -> Flag ParStrat
   -> PackageDescription
   -> LocalBuildInfo
   -> Executable
   -> ComponentLocalBuildInfo
   -> IO ()
-buildExe v njobs pkg lbi exe clbi =
+buildExe v flags njobs pkg lbi exe clbi =
   GHC.build njobs (verbosityHandles v) pkg $
     PreBuildComponentInputs
       { buildingWhat =
           BuildNormal $
-            mempty
+            flags
               { buildCommonFlags =
-                  mempty{setupVerbosity = toFlag $ verbosityFlags v}
+                  (buildCommonFlags flags){setupVerbosity = toFlag $ verbosityFlags v}
               }
       , localBuildInfo = lbi
       , targetInfo = TargetInfo clbi (CExe exe)

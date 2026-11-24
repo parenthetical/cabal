@@ -511,7 +511,7 @@ buildComponent
           --     which already contains all `other-modules`, so we need
           --     to remove those from the stub-exe's build-info
           exe' = exe{buildInfo = (addExtraCSources ebi extras){otherModules = []}}
-      buildExe verbosity numJobs pkg_descr lbi exe' exeClbi
+      buildExe verbosity flags numJobs pkg_descr lbi exe' exeClbi
       return Nothing -- Can't depend on test suite
 buildComponent
   verbHandles
@@ -586,25 +586,25 @@ buildComponent
               return (Just installedPkgInfo)
             else return Nothing
         CFLib flib -> do
-          buildFLib verbosity numJobs pkg_descr lbi flib clbi
+          buildFLib verbosity flags numJobs pkg_descr lbi flib clbi
           return Nothing
         CExe exe -> do
           let ebi = buildInfo exe
               exe' = exe{buildInfo = addExtraCSources ebi extras}
-          buildExe verbosity numJobs pkg_descr lbi exe' clbi
+          buildExe verbosity flags numJobs pkg_descr lbi exe' clbi
           return Nothing
         CTest test@TestSuite{testInterface = TestSuiteExeV10{}} -> do
           let exe = testSuiteExeV10AsExe test
           (genDir, generatedExtras) <- generateCode (map Text.unpack $ testCodeGenerators test) (testName test) pkg_descr (testBuildInfo test) lbi clbi verbosity
           let ebi = buildInfo exe
               exe' = exe{buildInfo = addSrcDir (addExtraOtherModules (addExtraCSources ebi extras) generatedExtras) genDir} -- todo extend hssrcdirs
-          buildExe verbosity numJobs pkg_descr lbi exe' clbi
+          buildExe verbosity flags numJobs pkg_descr lbi exe' clbi
           return Nothing
         CBench bm@Benchmark{benchmarkInterface = BenchmarkExeV10{}} -> do
           let exe = benchmarkExeV10asExe bm
           let ebi = buildInfo exe
               exe' = exe{buildInfo = addExtraCSources ebi extras}
-          buildExe verbosity numJobs pkg_descr lbi exe' clbi
+          buildExe verbosity flags numJobs pkg_descr lbi exe' clbi
           return Nothing
 
 generateCode
@@ -987,28 +987,30 @@ buildLib verbHandles flags numJobs pkg_descr lbi lib clbi =
 -- foreign library in configure.
 buildFLib
   :: Verbosity
+  -> BuildFlags
   -> Flag ParStrat
   -> PackageDescription
   -> LocalBuildInfo
   -> ForeignLib
   -> ComponentLocalBuildInfo
   -> IO ()
-buildFLib verbosity numJobs pkg_descr lbi flib clbi =
+buildFLib verbosity flags numJobs pkg_descr lbi flib clbi =
   case compilerFlavor (compiler lbi) of
-    GHC -> GHC.buildFLib verbosity numJobs pkg_descr lbi flib clbi
+    GHC -> GHC.buildFLib verbosity flags numJobs pkg_descr lbi flib clbi
     _ -> dieWithException verbosity BuildingNotSupportedWithCompiler
 
 buildExe
   :: Verbosity
+  -> BuildFlags
   -> Flag ParStrat
   -> PackageDescription
   -> LocalBuildInfo
   -> Executable
   -> ComponentLocalBuildInfo
   -> IO ()
-buildExe verbosity numJobs pkg_descr lbi exe clbi =
+buildExe verbosity flags numJobs pkg_descr lbi exe clbi =
   case compilerFlavor (compiler lbi) of
-    GHC -> GHC.buildExe verbosity numJobs pkg_descr lbi exe clbi
+    GHC -> GHC.buildExe verbosity flags numJobs pkg_descr lbi exe clbi
     UHC -> UHC.buildExe verbosity pkg_descr lbi exe clbi
     _ -> dieWithException verbosity BuildingNotSupportedWithCompiler
 
