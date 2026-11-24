@@ -49,6 +49,8 @@ module Distribution.Client.ProjectPlanning
 
     -- * Producing the elaborated install plan
   , rebuildInstallPlan
+  , solveProjectPlan
+  , elaborateProjectPlan
 
     -- * Build targets
   , availableTargets
@@ -827,9 +829,6 @@ rebuildInstallPlan
         projectConfig@ProjectConfig
           { projectConfigShared
           , projectConfigBuildOnly
-          , projectConfigAllPackages
-          , projectConfigLocalPackages
-          , projectConfigSpecificPackage
           }
         (compiler, platform, progdb)
         localPackages
@@ -839,7 +838,7 @@ rebuildInstallPlan
             fileMonitorSolverPlan
             ( solverSettings
             , localPackages
-            , localPackagesEnabledStanzas
+            , localPackagesEnabledStanzas projectConfig localPackages
             , compiler
             , platform
             , programDbSignature progdb
@@ -869,16 +868,15 @@ rebuildInstallPlan
                 notice verbosity "Resolving dependencies..."
                 planOrError <-
                   foldProgress logMsg (pure . Left) (pure . Right) $
-                    planPackages
+                    solveProjectPlan
                       verbosity
                       compiler
                       platform
-                      solverSettings
                       (installedPackages <> installedPkgIndex)
                       sourcePkgDb
                       pkgConfigDB
+                      projectConfig
                       localPackages
-                      localPackagesEnabledStanzas
                 case planOrError of
                   Left msg -> do
                     reportPlanningFailure projectConfig compiler platform localPackages
@@ -898,20 +896,6 @@ rebuildInstallPlan
 
             solverSettings = resolveSolverSettings projectConfig
             logMsg message rest = debugNoWrap verbosity message >> rest
-            perPkgOption = lookupPerPkgOption (const True) projectConfigAllPackages projectConfigLocalPackages (getMapMappend projectConfigSpecificPackage)
-
-            -- TODO: "local" misnomer: we should separate
-            -- builtin/global/inplace/local packages and packages explicitly
-            -- mentioned in the project.
-            localPackagesEnabledStanzas =
-              Map.fromList
-                [ (pkgname, Map.fromList $ ((TestStanzas,) <$> tests) ++ ((BenchStanzas,) <$> benches))
-                | pkg <- localPackages
-                , let pkgname = pkgSpecifierTarget pkg
-                , let (tests, benches) = case shouldBeLocal pkg of
-                        Just (fmap flagToList . perPkgOption -> f) -> (f packageConfigTests, f packageConfigBenchmarks)
-                        Nothing -> ([False], [False])
-                ]
 
       -- Elaborate the solver's install plan to get a fully detailed plan. This
       -- version of the plan has the final nix-style hashed ids.
@@ -928,11 +912,8 @@ rebuildInstallPlan
             , ElaboratedSharedConfig
             )
       phaseElaboratePlan
-        ProjectConfig
+        projectConfig@ProjectConfig
           { projectConfigShared
-          , projectConfigAllPackages
-          , projectConfigLocalPackages
-          , projectConfigSpecificPackage
           , projectConfigBuildOnly
           }
         (compiler, platform, compilerProgDb)
@@ -949,34 +930,24 @@ rebuildInstallPlan
               $ getPackageSourceHashes verbosity withRepoCtx solverPlan
 
           defaultInstallDirs <- liftIO $ userInstallDirTemplates compiler
-          let installDirs = fmap Cabal.fromFlag $ fmap Flag defaultInstallDirs <> projectConfigInstallDirs projectConfigShared
           -- Configure the compiler ProgramDb now (once for the entire project),
           -- to avoid repeatedly doing this once per package.
           configuredCompilerProgDb <- liftIO $ configureAllKnownPrograms verbosity compilerProgDb
-          (elaboratedPlan, elaboratedShared) <-
+          (instantiatedPlan, elaboratedShared) <-
             liftIO . runLogProgress verbosity $
-              elaborateInstallPlan
+              elaborateProjectPlan
                 verbosity
-                platform
-                compiler
-                configuredCompilerProgDb
-                pkgConfigDB
                 distDirLayout
                 cabalStoreDirLayout
+                defaultInstallDirs
+                compiler
+                platform
+                configuredCompilerProgDb
+                pkgConfigDB
+                sourcePackageHashes
+                projectConfig
                 solverPlan
                 localPackages
-                sourcePackageHashes
-                installDirs
-                projectConfigShared
-                projectConfigAllPackages
-                projectConfigLocalPackages
-                (getMapMappend projectConfigSpecificPackage)
-          let instantiatedPlan =
-                instantiateInstallPlan
-                  cabalStoreDirLayout
-                  installDirs
-                  elaboratedShared
-                  elaboratedPlan
           liftIO $ debugNoWrap verbosity (showElaboratedInstallPlan instantiatedPlan)
           return (instantiatedPlan, elaboratedShared)
           where
@@ -1031,6 +1002,129 @@ rebuildInstallPlan
         return improvedPlan
         where
           compiler = pkgConfigCompiler elaboratedShared
+
+-- | Run the solver for a project. Everything it reads is an argument, so it
+-- doesn't look at the machine.
+solveProjectPlan
+  :: Verbosity
+  -> Compiler
+  -> Platform
+  -> InstalledPackageIndex
+  -> SourcePackageDb
+  -> Maybe PkgConfigDb
+  -> ProjectConfig
+  -> [PackageSpecifier UnresolvedSourcePackage]
+  -> Progress String String SolverInstallPlan
+solveProjectPlan
+  verbosity
+  compiler
+  platform
+  installedPkgIndex
+  sourcePkgDb
+  pkgConfigDB
+  projectConfig
+  localPackages =
+    planPackages
+      verbosity
+      compiler
+      platform
+      (resolveSolverSettings projectConfig)
+      installedPkgIndex
+      sourcePkgDb
+      pkgConfigDB
+      localPackages
+      (localPackagesEnabledStanzas projectConfig localPackages)
+
+-- | The test and benchmark stanzas that the project configuration enables or
+-- disables, for each package of the project.
+localPackagesEnabledStanzas
+  :: ProjectConfig
+  -> [PackageSpecifier UnresolvedSourcePackage]
+  -> Map PackageName (Map OptionalStanza Bool)
+localPackagesEnabledStanzas
+  ProjectConfig
+    { projectConfigAllPackages
+    , projectConfigLocalPackages
+    , projectConfigSpecificPackage
+    }
+  localPackages =
+    -- TODO: "local" misnomer: we should separate
+    -- builtin/global/inplace/local packages and packages explicitly
+    -- mentioned in the project.
+    Map.fromList
+      [ (pkgname, Map.fromList $ ((TestStanzas,) <$> tests) ++ ((BenchStanzas,) <$> benches))
+      | pkg <- localPackages
+      , let pkgname = pkgSpecifierTarget pkg
+      , let (tests, benches) = case shouldBeLocal pkg of
+              Just (fmap flagToList . perPkgOption -> f) -> (f packageConfigTests, f packageConfigBenchmarks)
+              Nothing -> ([False], [False])
+      ]
+  where
+    perPkgOption = lookupPerPkgOption (const True) projectConfigAllPackages projectConfigLocalPackages (getMapMappend projectConfigSpecificPackage)
+
+-- | Elaborate the solver's plan for a project. Everything it reads is an
+-- argument, so it doesn't look at the machine.
+elaborateProjectPlan
+  :: HasCallStack
+  => Verbosity
+  -> DistDirLayout
+  -> StoreDirLayout
+  -> InstallDirs.InstallDirTemplates
+  -- ^ The install directories that the project configuration overrides.
+  -> Compiler
+  -> Platform
+  -> ProgramDb
+  -- ^ __Configured__ compiler program database (ghc, ghc-pkg, haddock, ld, etc)
+  -> Maybe PkgConfigDb
+  -> Map PackageId PackageSourceHash
+  -> ProjectConfig
+  -> SolverInstallPlan
+  -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
+  -> LogProgress (ElaboratedInstallPlan, ElaboratedSharedConfig)
+elaborateProjectPlan
+  verbosity
+  distDirLayout
+  storeDirLayout
+  defaultInstallDirs
+  compiler
+  platform
+  configuredCompilerProgDb
+  pkgConfigDB
+  sourcePackageHashes
+  ProjectConfig
+    { projectConfigShared
+    , projectConfigAllPackages
+    , projectConfigLocalPackages
+    , projectConfigSpecificPackage
+    }
+  solverPlan
+  localPackages = do
+    (elaboratedPlan, elaboratedShared) <-
+      elaborateInstallPlan
+        verbosity
+        platform
+        compiler
+        configuredCompilerProgDb
+        pkgConfigDB
+        distDirLayout
+        storeDirLayout
+        solverPlan
+        localPackages
+        sourcePackageHashes
+        installDirs
+        projectConfigShared
+        projectConfigAllPackages
+        projectConfigLocalPackages
+        (getMapMappend projectConfigSpecificPackage)
+    let instantiatedPlan =
+          instantiateInstallPlan
+            storeDirLayout
+            installDirs
+            elaboratedShared
+            elaboratedPlan
+    return (instantiatedPlan, elaboratedShared)
+  where
+    installDirs = fmap Cabal.fromFlag $ fmap Flag defaultInstallDirs <> projectConfigInstallDirs projectConfigShared
 
 -- | If a 'PackageSpecifier' refers to a single package, return Just that
 -- package.
