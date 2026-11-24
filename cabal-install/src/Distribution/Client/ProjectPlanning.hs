@@ -938,7 +938,7 @@ rebuildInstallPlan
               elaborateProjectPlan
                 verbosity
                 distDirLayout
-                cabalStoreDirLayout
+                (Just cabalStoreDirLayout)
                 defaultInstallDirs
                 compiler
                 platform
@@ -1068,7 +1068,7 @@ elaborateProjectPlan
   :: HasCallStack
   => Verbosity
   -> DistDirLayout
-  -> StoreDirLayout
+  -> Maybe StoreDirLayout
   -> InstallDirs.InstallDirTemplates
   -- ^ The install directories that the project configuration overrides.
   -> Compiler
@@ -1116,12 +1116,7 @@ elaborateProjectPlan
         projectConfigAllPackages
         projectConfigLocalPackages
         (getMapMappend projectConfigSpecificPackage)
-    let instantiatedPlan =
-          instantiateInstallPlan
-            storeDirLayout
-            installDirs
-            elaboratedShared
-            elaboratedPlan
+    let instantiatedPlan = instantiateInstallPlan elaboratedPlan
     return (instantiatedPlan, elaboratedShared)
   where
     installDirs = fmap Cabal.fromFlag $ fmap Flag defaultInstallDirs <> projectConfigInstallDirs projectConfigShared
@@ -1771,7 +1766,7 @@ elaborateInstallPlan
   -- ^ __Configured__ compiler program database (ghc, ghc-pkg, haddock, ld, etc)
   -> Maybe PkgConfigDb
   -> DistDirLayout
-  -> StoreDirLayout
+  -> Maybe StoreDirLayout
   -> SolverInstallPlan
   -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
   -> Map PackageId PackageSourceHash
@@ -1788,7 +1783,7 @@ elaborateInstallPlan
   compilerProgDb
   pkgConfigDB
   distDirLayout@DistDirLayout{..}
-  storeDirLayout@StoreDirLayout{storePackageDB}
+  storeDirLayout
   solverPlan
   localPackages
   sourcePackageHashes
@@ -1813,8 +1808,10 @@ elaborateInstallPlan
                 [ (packageId pkg, ElaboratedPackageSource (srcpkgDescription (solverPkgSource pkg)))
                 | SolverInstallPlan.Configured pkg <- SolverInstallPlan.toList solverPlan
                 ]
-          , pkgConfigStorePackageDB = Just (storePackageDB compiler)
+          , pkgConfigStorePackageDB = (\layout -> storePackageDB layout compiler) <$> storeDirLayout
           , pkgConfigInplacePackageDB = distPackageDB (compilerId compiler)
+          , pkgConfigStoreDirectory = (\layout -> storeDirectory layout compiler) <$> storeDirLayout
+          , pkgConfigInplaceInstallDirs = defaultInstallDirs
           }
 
       preexistingInstantiatedPkgs :: Map UnitId FullUnitId
@@ -1969,7 +1966,6 @@ elaborateInstallPlan
                     , elabUnitId = notImpl "elabUnitId"
                     , elabComponentId = notImpl "elabComponentId"
                     , elabLinkedInstantiatedWith = Map.empty
-                    , elabInstallDirs = notImpl "elabInstallDirs"
                     , elabPkgOrComp = ElabComponent (ElaboratedComponent{..})
                     }
             | otherwise =
@@ -2117,15 +2113,7 @@ elaborateInstallPlan
                                     )
                               }
                       }
-                  elab =
-                    elab2
-                      { elabInstallDirs =
-                          computeInstallDirs
-                            storeDirLayout
-                            defaultInstallDirs
-                            elaboratedSharedConfig
-                            elab2
-                      }
+                  elab = elab2
 
                 -- 6. Construct the updated local maps
                 let cc_map' = extendConfiguredComponentMap cc cc_map
@@ -2276,15 +2264,7 @@ elaborateInstallPlan
                 , elabModuleShape = modShape
                 }
 
-            elab =
-              elab1
-                { elabInstallDirs =
-                    computeInstallDirs
-                      storeDirLayout
-                      defaultInstallDirs
-                      elaboratedSharedConfig
-                      elab1
-                }
+            elab = elab1
 
             modShape =
               maybe
@@ -2379,7 +2359,6 @@ elaborateInstallPlan
             elabInstantiatedWith = Map.empty
             elabLinkedInstantiatedWith = error "elaborateSolverToCommon: elabLinkedInstantiatedWith"
             elabPkgOrComp = error "elaborateSolverToCommon: elabPkgOrComp"
-            elabInstallDirs = error "elaborateSolverToCommon: elabInstallDirs"
             elabModuleShape = error "elaborateSolverToCommon: elabModuleShape"
 
             elabIsCanonical = True
@@ -2893,7 +2872,7 @@ binDirectories layout config package = case elabBuildStyle package of
   -- quick sanity check: no sense returning a bin directory if we're not going
   -- to put any executables in it, that will just clog up the PATH
   _ | noExecutables -> []
-  BuildAndInstall -> [installedBinDirectory package]
+  BuildAndInstall -> [installedBinDirectory config package]
   BuildInplaceOnly{} -> map (root </>) $ case elabPkgOrComp package of
     ElabComponent comp -> case compSolverName comp of
       CD.ComponentExe n -> [prettyShow n]
@@ -2969,8 +2948,8 @@ extractElabBuildStyle _ = BuildAndInstall
 --  * We use the state monad to cache already instantiated modules, so
 --    we don't instantiate the same thing multiple times.
 --
-instantiateInstallPlan :: StoreDirLayout -> InstallDirs.InstallDirTemplates -> ElaboratedSharedConfig -> ElaboratedInstallPlan -> ElaboratedInstallPlan
-instantiateInstallPlan storeDirLayout defaultInstallDirs elaboratedShared plan =
+instantiateInstallPlan :: ElaboratedInstallPlan -> ElaboratedInstallPlan
+instantiateInstallPlan plan =
   InstallPlan.new
     (IndependentGoals False)
     (Graph.fromDistinctList (Map.elems ready_map))
@@ -3036,16 +3015,7 @@ instantiateInstallPlan storeDirLayout defaultInstallDirs elaboratedShared plan =
                                           )
                                   }
                           }
-                    elab =
-                      elab1
-                        { elabInstallDirs =
-                            computeInstallDirs
-                              storeDirLayout
-                              defaultInstallDirs
-                              elaboratedShared
-                              elab1
-                        }
-                return $ InstallPlan.Configured elab
+                return $ InstallPlan.Configured elab1
             _ -> return planpkg
       | otherwise = error ("instantiateComponent: " ++ prettyShow cid)
 
@@ -4142,69 +4112,8 @@ storePackageInstallDirs'
   -> Compiler
   -> UnitId
   -> InstallDirs.InstallDirs FilePath
-storePackageInstallDirs'
-  StoreDirLayout
-    { storePackageDirectory
-    , storeDirectory
-    }
-  compiler
-  unitid =
-    InstallDirs.InstallDirs{..}
-    where
-      store = storeDirectory compiler
-      prefix = storePackageDirectory compiler unitid
-      bindir = prefix </> "bin"
-      libdir = prefix </> "lib"
-      libsubdir = ""
-      -- Note: on macOS, we place libraries into
-      --       @store/lib@ to work around the load
-      --       command size limit of macOSs mach-o linker.
-      --       See also @PackageHash.hashedInstalledPackageIdVeryShort@
-      dynlibdir
-        | buildOS == OSX = store </> "lib"
-        | otherwise = libdir
-      bytecodelibdir = libdir
-      flibdir = libdir
-      libexecdir = prefix </> "libexec"
-      libexecsubdir = ""
-      includedir = libdir </> "include"
-      datadir = prefix </> "share"
-      datasubdir = ""
-      docdir = datadir </> "doc"
-      mandir = datadir </> "man"
-      htmldir = docdir </> "html"
-      haddockdir = htmldir
-      sysconfdir = prefix </> "etc"
-
-computeInstallDirs
-  :: StoreDirLayout
-  -> InstallDirs.InstallDirTemplates
-  -> ElaboratedSharedConfig
-  -> ElaboratedConfiguredPackage
-  -> InstallDirs.InstallDirs FilePath
-computeInstallDirs storeDirLayout defaultInstallDirs elaboratedShared elab
-  | isInplaceBuildStyle (elabBuildStyle elab) =
-      -- use the ordinary default install dirs
-      ( InstallDirs.absoluteInstallDirs
-          (elabPkgSourceId elab)
-          (elabUnitId elab)
-          (compilerInfo (pkgConfigCompiler elaboratedShared))
-          InstallDirs.NoCopyDest
-          (pkgConfigPlatform elaboratedShared)
-          defaultInstallDirs
-      )
-        { -- absoluteInstallDirs sets these as 'undefined' but we have
-          -- to use them as "Setup.hs configure" args
-          InstallDirs.libsubdir = ""
-        , InstallDirs.libexecsubdir = ""
-        , InstallDirs.datasubdir = ""
-        }
-  | otherwise =
-      -- use special simplified install dirs
-      storePackageInstallDirs'
-        storeDirLayout
-        (pkgConfigCompiler elaboratedShared)
-        (elabUnitId elab)
+storePackageInstallDirs' StoreDirLayout{storeDirectory} compiler unitid =
+  storeInstallDirs unitid (storeDirectory compiler)
 
 -- TODO: [code cleanup] perhaps reorder this code
 -- based on the ElaboratedInstallPlan + ElaboratedSharedConfig,
@@ -4290,9 +4199,10 @@ setupHsConfigureFlags
       configProgSuffix = maybe (Flag (Cabal.toPathTemplate "")) toFlag elabProgSuffix
 
       configInstallDirs =
-        fmap
-          (toFlag . InstallDirs.toPathTemplate)
-          elabInstallDirs
+        maybe
+          mempty
+          (fmap (toFlag . InstallDirs.toPathTemplate))
+          (elabInstallDirs sharedConfig elab)
 
       -- we only use configDependencies, unless we're talking to an old Cabal
       -- in which case we use configConstraints
@@ -4745,12 +4655,12 @@ binDirectoryFor
   -> FilePath
   -> FilePath
 binDirectoryFor layout config package exe = case elabBuildStyle package of
-  BuildAndInstall -> installedBinDirectory package
+  BuildAndInstall -> installedBinDirectory config package
   BuildInplaceOnly{} -> inplaceBinRoot layout config package </> exe
 
 -- package has been built and installed.
-installedBinDirectory :: ElaboratedConfiguredPackage -> FilePath
-installedBinDirectory = InstallDirs.bindir . elabInstallDirs
+installedBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> FilePath
+installedBinDirectory config = InstallDirs.bindir . elabInstallDirsInStore config
 
 -- | The path to the @build@ directory for an inplace build.
 inplaceBinRoot

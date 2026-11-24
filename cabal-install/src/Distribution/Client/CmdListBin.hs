@@ -212,12 +212,12 @@ listbinAction flags args globalFlags = do
         bin_file' s =
           if isInplaceBuildStyle (elabBuildStyle elab)
             then dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
-            else InstallDirs.bindir (elabInstallDirs elab) </> prettyShow s <.> exeExtension plat
+            else InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> prettyShow s <.> exeExtension plat
 
         flib_file' s =
           if isInplaceBuildStyle (elabBuildStyle elab)
             then dist_dir </> "build" </> prettyShow s </> ("lib" ++ prettyShow s) <.> dllExtension plat
-            else InstallDirs.bindir (elabInstallDirs elab) </> ("lib" ++ prettyShow s) <.> dllExtension plat
+            else InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> ("lib" ++ prettyShow s) <.> dllExtension plat
 
         moved_bin_file s = fromMaybe (bin_file' s) (movedExePath selectedComponent distDirLayout elaboratedSharedConfig elab)
 
