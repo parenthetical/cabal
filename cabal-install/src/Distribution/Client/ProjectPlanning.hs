@@ -1788,7 +1788,7 @@ elaborateInstallPlan
   compilerProgDb
   pkgConfigDB
   distDirLayout@DistDirLayout{..}
-  storeDirLayout@StoreDirLayout{storePackageDBStack}
+  storeDirLayout@StoreDirLayout{storePackageDB}
   solverPlan
   localPackages
   sourcePackageHashes
@@ -1813,6 +1813,8 @@ elaborateInstallPlan
                 [ (packageId pkg, ElaboratedPackageSource (srcpkgDescription (solverPkgSource pkg)))
                 | SolverInstallPlan.Configured pkg <- SolverInstallPlan.toList solverPlan
                 ]
+          , pkgConfigStorePackageDB = Just (storePackageDB compiler)
+          , pkgConfigInplacePackageDB = distPackageDB (compilerId compiler)
           }
 
       preexistingInstantiatedPkgs :: Map UnitId FullUnitId
@@ -2451,8 +2453,6 @@ elaborateInstallPlan
                 then BuildInplaceOnly OnDisk
                 else BuildAndInstall
             elabPackageDbs = projectConfigPackageDBs sharedPackageConfig
-            elabBuildPackageDBStack = buildAndRegisterDbs
-            elabRegisterPackageDBStack = buildAndRegisterDbs
 
             elabSetupScriptStyle = packageSetupScriptStyle elabPkgDescription
             elabSetupScriptCliVersion =
@@ -2461,15 +2461,6 @@ elaborateInstallPlan
                 elabPkgDescription
                 libDepGraph
                 deps0
-            elabSetupPackageDBStack = buildAndRegisterDbs
-
-            elabInplaceBuildPackageDBStack = inplacePackageDbs
-            elabInplaceRegisterPackageDBStack = inplacePackageDbs
-            elabInplaceSetupPackageDBStack = inplacePackageDbs
-
-            buildAndRegisterDbs
-              | shouldBuildInplaceOnly pkg = inplacePackageDbs
-              | otherwise = corePackageDbs
 
             elabPkgDescriptionOverride = descOverride
 
@@ -2620,12 +2611,6 @@ elaborateInstallPlan
 
       perPkgOption :: (Package pkg, Monoid m) => pkg -> (PackageConfig -> m) -> m
       perPkgOption = lookupPerPkgOption isLocalToProject allPackagesConfig localPackagesConfig perPackageConfig
-
-      inplacePackageDbs =
-        corePackageDbs
-          ++ [distPackageDB (compilerId compiler)]
-
-      corePackageDbs = storePackageDBStack compiler (projectConfigPackageDBs sharedPackageConfig)
 
       -- For this local build policy, every package that lives in a local source
       -- dir (as opposed to a tarball), or depends on such a package, will be
@@ -3148,12 +3133,7 @@ instantiateInstallPlan storeDirLayout defaultInstallDirs elaboratedShared plan =
     fixupBuildStyle BuildAndInstall elab = elab
     fixupBuildStyle _ elab@ElaboratedConfiguredPackage{elabBuildStyle = BuildInplaceOnly{}} = elab
     fixupBuildStyle t@(BuildInplaceOnly{}) elab =
-      elab
-        { elabBuildStyle = t
-        , elabBuildPackageDBStack = elabInplaceBuildPackageDBStack elab
-        , elabRegisterPackageDBStack = elabInplaceRegisterPackageDBStack elab
-        , elabSetupPackageDBStack = elabInplaceSetupPackageDBStack elab
-        }
+      elab{elabBuildStyle = t}
 
     ready_map = execState work Map.empty
 
@@ -4086,7 +4066,7 @@ setupHsScriptOptions
 setupHsScriptOptions
   (ReadyPackage elab@ElaboratedConfiguredPackage{..})
   plan
-  ElaboratedSharedConfig{..}
+  sharedConfig@ElaboratedSharedConfig{..}
   distdir
   srcdir
   builddir
@@ -4102,7 +4082,7 @@ setupHsScriptOptions
             else Just cliVersion
       , useCompiler = Just pkgConfigCompiler
       , usePlatform = Just pkgConfigPlatform
-      , usePackageDB = elabSetupPackageDBStack
+      , usePackageDB = elabPackageDBStack sharedConfig elab
       , usePackageIndex = Nothing
       , useSetupDependencies =
           ExplicitSetupDeps
@@ -4248,7 +4228,7 @@ setupHsConfigureFlags
   configCommonFlags = do
     -- explicitly clear, then our package db stack
     -- TODO: [required eventually] have to do this differently for older Cabal versions
-    configPackageDBs <- (traverse . traverse . traverse) mkSymbolicPath (Nothing : map Just elabBuildPackageDBStack)
+    configPackageDBs <- (traverse . traverse . traverse) mkSymbolicPath (Nothing : map Just (elabPackageDBStack sharedConfig elab))
     return $
       sanityCheckElaboratedConfiguredPackage
         sharedConfig

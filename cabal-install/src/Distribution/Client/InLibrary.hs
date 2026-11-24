@@ -90,7 +90,7 @@ libraryConfigureInputsFromElabPackage
   progDb
   -- NB: don't use the ProgramDb from the ElaboratedSharedConfig;
   -- that one is only for the compiler itself and not for the package.
-  ElaboratedSharedConfig
+  shared@ElaboratedSharedConfig
     { pkgConfigPlatform = plat
     , pkgConfigCompiler = compil
     , pkgConfigPackageSources = sources
@@ -122,7 +122,7 @@ libraryConfigureInputsFromElabPackage
             , LBC.withPrograms = progDb
             , LBC.withBuildOptions = elabBuildOptions pkg
             }
-      , packageDBStack = elabBuildPackageDBStack pkg
+      , packageDBStack = elabPackageDBStack shared pkg
       , packageDescription = pkgDescr
       , gPackageDescription = gpkgDescr
       , flagAssignment = elabFlagAssignment pkg

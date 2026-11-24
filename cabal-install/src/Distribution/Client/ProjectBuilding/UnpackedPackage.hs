@@ -627,7 +627,7 @@ buildInplaceUnpackedPackage
                   then do
                     ipkg <-
                       runRegister
-                        (elabRegisterPackageDBStack pkg)
+                        (elabPackageDBStack pkgshared pkg)
                         Cabal.defaultRegisterOptions
                     -- Keep the per-project running InstalledPackageIndex up to date.
                     -- See (ProjIPI2) from Note [Per-project InstalledPackageIndex]
@@ -850,13 +850,13 @@ buildAndInstallUnpackedPackage
                           ++ prettyShow uid
                   | otherwise = do
                       assert
-                        ( elabRegisterPackageDBStack pkg
+                        ( elabPackageDBStack pkgshared pkg
                             == storePackageDBStack compiler (elabPackageDbs pkg)
                         )
                         (return ())
                       ipkg <-
                         runRegister
-                          (elabRegisterPackageDBStack pkg)
+                          (elabPackageDBStack pkgshared pkg)
                           Cabal.defaultRegisterOptions
                             { Cabal.registerMultiInstance = True
                             , Cabal.registerSuppressFilesCheck = True

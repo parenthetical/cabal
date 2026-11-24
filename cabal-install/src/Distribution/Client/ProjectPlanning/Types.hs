@@ -22,6 +22,7 @@ module Distribution.Client.ProjectPlanning.Types
   , elabPkgConfigDependencies
   , elabInplaceDependencyBuildCacheFiles
   , elabRequiresRegistration
+  , elabPackageDBStack
   , dataDirsEnvironmentForPlan
   , elabPlanPackageName
   , elabConfiguredName
@@ -93,6 +94,7 @@ import qualified Distribution.PackageDescription as Cabal
 import Distribution.Simple.Build.PathsModule (pkgPathEnvVar)
 import qualified Distribution.Simple.BuildTarget as Cabal
 import Distribution.Simple.Compiler
+import Distribution.Simple.Configure (interpretPackageDbFlags)
 import Distribution.Simple.InstallDirs (PathTemplate)
 import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.LocalBuildInfo
@@ -193,6 +195,10 @@ data ElaboratedSharedConfig = ElaboratedSharedConfig
   , pkgConfigReplOptions :: ReplOptions
   , pkgConfigPackageSources :: Map PackageId ElaboratedPackageSource
   -- ^ Package-level information shared by all components and instantiations.
+  , pkgConfigStorePackageDB :: Maybe PackageDBCWD
+  -- ^ 'Nothing' when the plan isn't made for a store.
+  , pkgConfigInplacePackageDB :: PackageDBCWD
+  -- ^ The dist directory's database, for packages built in place.
   }
   deriving (Show, Generic)
 
@@ -279,12 +285,8 @@ data ElaboratedConfiguredPackage = ElaboratedConfiguredPackage
   -- just happen not to have any tests.  (But perhaps we should
   -- warn if ALL local packages don't have any tests.)
   , elabPackageDbs :: [Maybe PackageDBCWD]
-  , elabSetupPackageDBStack :: PackageDBStackCWD
-  , elabBuildPackageDBStack :: PackageDBStackCWD
-  , elabRegisterPackageDBStack :: PackageDBStackCWD
-  , elabInplaceSetupPackageDBStack :: PackageDBStackCWD
-  , elabInplaceBuildPackageDBStack :: PackageDBStackCWD
-  , elabInplaceRegisterPackageDBStack :: PackageDBStackCWD
+  -- ^ The package databases that the user gave. See 'elabPackageDBStack'
+  -- for all the databases of the package.
   , elabPkgDescriptionOverride :: Maybe CabalFileText
   , -- TODO: make per-component variants of these flags
     elabBuildOptions :: LBC.BuildOptions
@@ -378,6 +380,15 @@ normaliseConfiguredPackage ElaboratedSharedConfig{pkgConfigCompilerProgs} pkg =
 
     getVersion :: Program -> Maybe Version
     getVersion p = lookupProgram p knownProgramDb >>= programVersion
+
+-- | The user's, the store's and, for an inplace package, the project's
+-- package databases. They're used to configure, build and register the
+-- package and to build its setup script.
+elabPackageDBStack :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> PackageDBStackCWD
+elabPackageDBStack shared elab =
+  interpretPackageDbFlags False (elabPackageDbs elab)
+    ++ maybeToList (pkgConfigStorePackageDB shared)
+    ++ [pkgConfigInplacePackageDB shared | isInplaceBuildStyle (elabBuildStyle elab)]
 
 -- | The package/component contains/is a library and so must be registered
 elabRequiresRegistration :: ElaboratedConfiguredPackage -> Bool

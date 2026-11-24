@@ -847,7 +847,7 @@ writePlanGhcEnvironment
 writePlanGhcEnvironment
   path
   elaboratedInstallPlan
-  ElaboratedSharedConfig
+  elaboratedShared@ElaboratedSharedConfig
     { pkgConfigCompiler = compiler
     , pkgConfigPlatform = platform
     }
@@ -862,6 +862,7 @@ writePlanGhcEnvironment
             ( renderGhcEnvironmentFile
                 path
                 elaboratedInstallPlan
+                elaboratedShared
                 postBuildStatus
             )
 -- TODO: [required eventually] support for writing user-wide package
@@ -873,11 +874,13 @@ writePlanGhcEnvironment _ _ _ _ = return Nothing
 renderGhcEnvironmentFile
   :: FilePath
   -> ElaboratedInstallPlan
+  -> ElaboratedSharedConfig
   -> PostBuildProjectStatus
   -> [GhcEnvironmentFileEntry FilePath]
 renderGhcEnvironmentFile
   projectRootDir
   elaboratedInstallPlan
+  elaboratedShared
   postBuildStatus =
     headerComment
       : simpleGhcEnvironmentFile packageDBs unitIds
@@ -892,26 +895,28 @@ renderGhcEnvironmentFile
       unitIds = selectGhcEnvironmentFileLibraries postBuildStatus
       packageDBs =
         relativePackageDBPaths projectRootDir $
-          selectGhcEnvironmentFilePackageDbs elaboratedInstallPlan
+          selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan
 
 argsEquivalentOfGhcEnvironmentFile
-  :: Compiler
+  :: ElaboratedSharedConfig
   -> DistDirLayout
   -> ElaboratedInstallPlan
   -> PostBuildProjectStatus
   -> [String]
-argsEquivalentOfGhcEnvironmentFile compiler =
-  case compilerId compiler of
-    CompilerId GHC _ -> argsEquivalentOfGhcEnvironmentFileGhc
+argsEquivalentOfGhcEnvironmentFile elaboratedShared =
+  case compilerId (pkgConfigCompiler elaboratedShared) of
+    CompilerId GHC _ -> argsEquivalentOfGhcEnvironmentFileGhc elaboratedShared
     CompilerId _ _ -> error "Only GHC is supported"
 
 -- TODO remove this when we drop support for non-.ghc.env ghc
 argsEquivalentOfGhcEnvironmentFileGhc
-  :: DistDirLayout
+  :: ElaboratedSharedConfig
+  -> DistDirLayout
   -> ElaboratedInstallPlan
   -> PostBuildProjectStatus
   -> [String]
 argsEquivalentOfGhcEnvironmentFileGhc
+  elaboratedShared
   distDirLayout
   elaboratedInstallPlan
   postBuildStatus =
@@ -923,7 +928,7 @@ argsEquivalentOfGhcEnvironmentFileGhc
       packageIds = selectGhcEnvironmentFileLibraries postBuildStatus
       packageDBs =
         relativePackageDBPaths projectRootDir $
-          selectGhcEnvironmentFilePackageDbs elaboratedInstallPlan
+          selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan
       -- TODO use proper flags? but packageDbArgsDb is private
       clearPackageDbStackFlag = ["-clear-package-db", "-global-package-db"]
       packageIdFlag uid = ["-package-id", prettyShow uid]
@@ -979,8 +984,8 @@ selectGhcEnvironmentFileLibraries PostBuildProjectStatus{..} =
         elabRequiresRegistration pkg
           && installedUnitId pkg `Set.member` packagesProbablyUpToDate
 
-selectGhcEnvironmentFilePackageDbs :: ElaboratedInstallPlan -> PackageDBStackCWD
-selectGhcEnvironmentFilePackageDbs elaboratedInstallPlan =
+selectGhcEnvironmentFilePackageDbs :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> PackageDBStackCWD
+selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan =
   -- If we have any inplace packages then their package db stack is the
   -- one we should use since it'll include the store + the local db but
   -- it's certainly possible to have no local inplace packages
@@ -991,7 +996,7 @@ selectGhcEnvironmentFilePackageDbs elaboratedInstallPlan =
   where
     checkSamePackageDBs :: [ElaboratedConfiguredPackage] -> PackageDBStackCWD
     checkSamePackageDBs pkgs =
-      case ordNub (map elabBuildPackageDBStack pkgs) of
+      case ordNub (map (elabPackageDBStack elaboratedShared) pkgs) of
         [packageDbs] -> packageDbs
         [] -> []
         _ ->

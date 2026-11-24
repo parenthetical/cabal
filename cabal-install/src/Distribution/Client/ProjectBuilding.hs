@@ -431,12 +431,7 @@ rebuildTargets
         (Set.toList . Set.fromList)
           [ pkgdb
           | InstallPlan.Configured elab <- InstallPlan.toList installPlan
-          , pkgdb <-
-              concat
-                [ elabBuildPackageDBStack elab
-                , elabRegisterPackageDBStack elab
-                , elabSetupPackageDBStack elab
-                ]
+          , pkgdb <- elabPackageDBStack sharedPackageConfig elab
           ]
 
       offlineError :: BuildOutcomes

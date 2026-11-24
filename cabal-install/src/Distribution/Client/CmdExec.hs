@@ -189,7 +189,7 @@ execAction flags extraArgs globalFlags = do
       (program, _) <- requireProgram verbosity (simpleProgram exe) programDb
       let environmentPackageArgs =
             argsEquivalentOfGhcEnvironmentFile
-              compiler
+              (elaboratedShared buildCtx)
               (distDirLayout baseCtx)
               (elaboratedPlanOriginal buildCtx)
               buildStatus
