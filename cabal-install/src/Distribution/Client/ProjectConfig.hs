@@ -25,6 +25,7 @@ module Distribution.Client.ProjectConfig
 
     -- * Project config files
   , readProjectConfig
+  , readProjectFilesConfig
   , readGlobalConfig
   , readProjectLocalExtraConfig
   , readProjectLocalFreezeConfig
@@ -748,10 +749,23 @@ readProjectConfig verbosity parserOption _ (Flag True) configFileFlag _ = do
   return (global <> singletonProjectConfigSkeleton defaultImplicitProjectConfig)
 readProjectConfig verbosity parserOption httpTransport _ configFileFlag distDirLayout = do
   global <- singletonProjectConfigSkeleton <$> readGlobalConfig verbosity configFileFlag
+  project <- readProjectFilesConfig verbosity parserOption httpTransport distDirLayout
+  return (global <> project)
+
+-- | Read the config in the project's own files: the project file if any, its
+-- freeze file and its local file. Unlike 'readProjectConfig', this doesn't
+-- read the user's global config, so the result depends on the project alone.
+readProjectFilesConfig
+  :: Verbosity
+  -> ProjectFileParser
+  -> HttpTransport
+  -> DistDirLayout
+  -> Rebuild ProjectConfigSkeleton
+readProjectFilesConfig verbosity parserOption httpTransport distDirLayout = do
   local <- readProjectLocalConfigOrDefault verbosity parserOption httpTransport distDirLayout
   freeze <- readProjectLocalFreezeConfig verbosity parserOption httpTransport distDirLayout
   extra <- readProjectLocalExtraConfig verbosity parserOption httpTransport distDirLayout
-  return (global <> local <> freeze <> extra)
+  return (local <> freeze <> extra)
 
 -- | Reads an explicit @cabal.project@ file in the given project root dir,
 -- or returns the default project config for an implicitly defined project.
