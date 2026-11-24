@@ -10,6 +10,7 @@ import Control.Monad
 import Control.Monad.IO.Class
 import qualified Data.Set as Set
 import qualified Data.Text as Text
+import qualified Distribution.ModuleName as ModuleName
 import Distribution.Backpack
 import Distribution.Compat.Binary (encode)
 import Distribution.Compat.ResponseFile
@@ -40,6 +41,7 @@ import Distribution.Simple.Program
 import qualified Distribution.Simple.Program.Ar as Ar
 import Distribution.Simple.Program.GHC
 import qualified Distribution.Simple.Program.Ld as Ld
+import Distribution.Simple.Setup (HaskellModulesAction (..), buildingWhatHaskellModules)
 import Distribution.Simple.Setup.Common
 import Distribution.Simple.Setup.Config
 import Distribution.Simple.Setup.Repl
@@ -224,7 +226,7 @@ linkOrLoadComponent
               info verbosity "Linking..."
               let linkExeLike name = do
                     rpaths <- get_rpaths (Set.singleton wantedExeWay)
-                    linkExecutable (linkerOpts rpaths) (wantedExeWay, buildOpts) targetDir name runGhcProg lbi
+                    linkExecutable (buildingWhatHaskellModules what) (linkerOpts rpaths) (wantedExeWay, buildOpts) targetDir name runGhcProg lbi
               case component of
                 CLib lib -> do
                   let libWays = wantedLibWays isIndef
@@ -445,7 +447,8 @@ linkLibrary buildTargetDir cleanedExtraLibDirs verbosity runGhcProg lib lbi clbi
 -- | Link the executable resulting from building this component, be it an
 -- executable, test, or benchmark component.
 linkExecutable
-  :: GhcOptions
+  :: HaskellModulesAction
+  -> GhcOptions
   -- ^ The linker-specific GHC options
   -> (BuildWay, BuildWay -> GhcOptions)
   -- ^ The wanted build ways and corresponding GhcOptions that were
@@ -459,15 +462,37 @@ linkExecutable
   -- ^ Run the configured GHC program
   -> LocalBuildInfo
   -> IO ()
-linkExecutable linkerOpts (way, buildOpts) targetDir targetName runGhcProg lbi = do
-  let baseOpts = buildOpts way
+linkExecutable haskellModules linkerOpts (way, buildOpts) targetDir targetName runGhcProg lbi = do
+  let compileOpts = buildOpts way
+      -- Linking normally names the modules, and ghc --make then checks
+      -- each of them against its source. Modules that were built
+      -- elsewhere are linked from their objects.
+      baseOpts = case haskellModules of
+        UseBuiltHaskellModules ->
+          compileOpts
+            { ghcOptMode = NoFlag
+            , ghcOptInputModules = mempty
+            , ghcOptInputFiles =
+                toNubListR $
+                  [ objectFile (ModuleName.toFilePath inputModule)
+                  | inputModule <- fromNubListR (ghcOptInputModules compileOpts)
+                  ]
+                    -- The module of a main-is file is Main.
+                    ++ [objectFile "Main" | _ <- fromNubListR (ghcOptInputFiles compileOpts)]
+            }
+          where
+            objectSuffix = Text.unpack (fromFlagOrDefault (Text.pack "o") (ghcOptObjSuffix compileOpts))
+            objectFile modulePath = case flagToMaybe (ghcOptObjDir compileOpts) of
+              Just objectDir -> coerceSymbolicPath objectDir </> makeRelativePathEx (modulePath <.> objectSuffix)
+              Nothing -> makeSymbolicPath (modulePath <.> objectSuffix)
+        _ -> compileOpts
       linkOpts =
         baseOpts
           <> linkerOpts
           <> mempty
             { -- If there are no input Haskell files we pass -no-hs-main, and
               -- assume there is a main function in another non-haskell object
-              ghcOptLinkNoHsMain = toFlag (ghcOptInputFiles baseOpts == mempty && ghcOptInputScripts baseOpts == mempty)
+              ghcOptLinkNoHsMain = toFlag (ghcOptInputFiles compileOpts == mempty && ghcOptInputScripts compileOpts == mempty)
             }
 
   -- Work around old GHCs not relinking in this

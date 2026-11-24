@@ -132,6 +132,8 @@ module Distribution.Simple.Setup
   , falseArg
   , optionVerbosity
   , BuildingWhat (..)
+  , HaskellModulesAction (..)
+  , buildingWhatHaskellModules
   , buildingWhatCommonFlags
   , buildingWhatVerbosity
   , buildingWhatWorkingDir
@@ -183,6 +185,22 @@ data BuildingWhat
   | -- | Build steps for Hscolour.
     BuildHscolour HscolourFlags
   deriving (Generic, Show)
+
+-- | What a build does about the Haskell modules of a component.
+data HaskellModulesAction
+  = CompileHaskellModules
+  | -- | See 'buildHaskellModuleCommandsFile'.
+    WriteHaskellModuleCommands FilePath
+  | -- | See 'buildHaskellModulesBuilt'.
+    UseBuiltHaskellModules
+  deriving (Eq, Show)
+
+buildingWhatHaskellModules :: BuildingWhat -> HaskellModulesAction
+buildingWhatHaskellModules = \case
+  BuildNormal flags
+    | Flag file <- buildHaskellModuleCommandsFile flags -> WriteHaskellModuleCommands file
+    | fromFlagOrDefault False (buildHaskellModulesBuilt flags) -> UseBuiltHaskellModules
+  _ -> CompileHaskellModules
 
 buildingWhatCommonFlags :: BuildingWhat -> CommonSetupFlags
 buildingWhatCommonFlags = \case

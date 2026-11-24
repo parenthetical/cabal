@@ -55,6 +55,13 @@ data BuildFlags = BuildFlags
   , buildProgramArgs :: [(String, [String])]
   , buildNumJobs :: Flag (Maybe Int)
   , buildUseSemaphore :: Flag String
+  , buildHaskellModuleCommandsFile :: Flag FilePath
+  -- ^ Write the arguments of the compiler calls for the Haskell modules of
+  -- the components to this file, one call per line as a list of strings,
+  -- instead of making the calls. The build then stops before linking.
+  , buildHaskellModulesBuilt :: Flag Bool
+  -- ^ Don't compile the Haskell modules; link the components from the
+  -- objects already in the build directory.
   }
   deriving (Read, Show, Generic)
   deriving (Semigroup, Monoid) via Generically BuildFlags
@@ -94,6 +101,8 @@ defaultBuildFlags =
     , buildProgramArgs = []
     , buildNumJobs = mempty
     , buildUseSemaphore = NoFlag
+    , buildHaskellModuleCommandsFile = NoFlag
+    , buildHaskellModulesBuilt = NoFlag
     }
 
 buildCommand :: ProgramDb -> CommandUI BuildFlags
@@ -155,6 +164,24 @@ buildOptions progDb showOrParseArgs =
         buildUseSemaphore
         (\v flags -> flags{buildUseSemaphore = v})
         (reqArg' "SEMAPHORE" Flag flagToList)
+    , option
+        []
+        ["write-haskell-module-commands"]
+        ( "Write the arguments of the compiler calls for the Haskell modules to "
+            ++ "this file instead of making the calls, and stop before linking"
+        )
+        buildHaskellModuleCommandsFile
+        (\v flags -> flags{buildHaskellModuleCommandsFile = v})
+        (reqArg' "FILE" Flag flagToList)
+    , option
+        []
+        ["haskell-modules-are-built"]
+        ( "Don't compile the Haskell modules, and link the components from the "
+            ++ "objects that are in the build directory"
+        )
+        buildHaskellModulesBuilt
+        (\v flags -> flags{buildHaskellModulesBuilt = v})
+        trueArg
     ]
     ++ programDbPaths
       progDb

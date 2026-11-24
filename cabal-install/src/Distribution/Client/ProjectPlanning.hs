@@ -4311,6 +4311,8 @@ setupHsBuildFlags par_strat elab _ common =
           then -- Cabal 3.11 is the first version that supports parallelism semaphores
             par_strat
           else mempty
+    , buildHaskellModuleCommandsFile = mempty
+    , buildHaskellModulesBuilt = mempty
     }
 
 setupHsBuildArgs :: ElaboratedConfiguredPackage -> [String]

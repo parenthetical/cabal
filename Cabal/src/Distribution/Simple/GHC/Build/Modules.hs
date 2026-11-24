@@ -30,6 +30,7 @@ import qualified Distribution.Simple.Hpc as Hpc
 import Distribution.Simple.LocalBuildInfo
 import Distribution.Simple.Program.GHC
 import Distribution.Simple.Program.Types
+import Distribution.Simple.Setup (HaskellModulesAction (..), buildingWhatHaskellModules)
 import Distribution.Simple.Setup.Common
 import Distribution.Simple.Utils
 import Distribution.Types.Benchmark
@@ -157,16 +158,21 @@ buildHaskellModules numJobs ghcProg mbMainFile inputModules buildTargetDir neede
 
     mbWorkDir = mbWorkDirLBI lbi
     tempFileOptions = commonSetupTempFileOptions $ buildingWhatCommonFlags what
-    runGhcProg =
-      runGHCWithResponseFile
-        "ghc.rsp"
-        Nothing
-        tempFileOptions
-        verbosity
-        ghcProg
-        comp
-        platform
-        mbWorkDir
+    runGhcProg opts = case buildingWhatHaskellModules what of
+      CompileHaskellModules ->
+        runGHCWithResponseFile
+          "ghc.rsp"
+          Nothing
+          tempFileOptions
+          verbosity
+          ghcProg
+          comp
+          platform
+          mbWorkDir
+          opts
+      WriteHaskellModuleCommands file ->
+        appendFile file (show (renderGhcOptions comp platform opts) ++ "\n")
+      UseBuiltHaskellModules -> return ()
     platform = hostPlatform lbi
 
     (hsMains, scriptMains) =

@@ -10,6 +10,7 @@ import qualified Distribution.Compat.Graph as Graph
 import Distribution.PackageDescription as PD hiding (buildInfo)
 import Distribution.Simple.Build.Inputs
 import Distribution.Simple.Flag (Flag)
+import Distribution.Simple.Setup (HaskellModulesAction (..), buildingWhatHaskellModules)
 import Distribution.Simple.GHC.Build.ExtraSources
 import Distribution.Simple.GHC.Build.Link
 import Distribution.Simple.GHC.Build.Modules
@@ -176,12 +177,17 @@ build numJobs verbHandles pkg_descr pbci = do
                 (Nothing, Just mainFile)
           Nothing -> (Nothing, Nothing)
   buildOpts <- buildHaskellModules numJobs ghcProg hsMainFile inputModules buildTargetDir finalModBuildWays verbHandles pbci
-  extraSources <- buildAllExtraSources nonHsMainFile ghcProg buildTargetDir wantedWays verbHandles pbci
-  linkOrLoadComponent
-    ghcProg
-    (verbosityHandles verbosity)
-    pkg_descr
-    (fromNubListR extraSources)
-    (buildTargetDir, targetDir)
-    (wantedWays, buildOpts)
-    pbci
+  case buildingWhatHaskellModules (buildingWhat pbci) of
+    -- The commands are written for someone else to run, so there is
+    -- nothing to link yet.
+    WriteHaskellModuleCommands{} -> return ()
+    _ -> do
+      extraSources <- buildAllExtraSources nonHsMainFile ghcProg buildTargetDir wantedWays verbHandles pbci
+      linkOrLoadComponent
+        ghcProg
+        (verbosityHandles verbosity)
+        pkg_descr
+        (fromNubListR extraSources)
+        (buildTargetDir, targetDir)
+        (wantedWays, buildOpts)
+        pbci
