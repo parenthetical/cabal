@@ -537,7 +537,7 @@ resolveNumJobsSetting
   -- ^ The number of jobs to run concurrently
   -> ParStratX Int
 resolveNumJobsSetting projectConfigUseSemaphore projectConfigNumJobs =
-  if fromFlag projectConfigUseSemaphore
+  if fromFlagOrDefault False projectConfigUseSemaphore
     then UseSem (determineNumJobs projectConfigNumJobs)
     else case determineNumJobs projectConfigNumJobs of
       1 -> Serial
