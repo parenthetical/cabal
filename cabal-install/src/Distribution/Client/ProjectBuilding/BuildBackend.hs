@@ -74,7 +74,10 @@ buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
       writeFile unitsFile $
         unlines [prettyShow unitId ++ "\t" ++ directory | (unitId, directory) <- Map.toList unitDirectories]
       notice verbosity $
-        "Building " ++ show (Map.size unitDirectories) ++ " units with the build backend " ++ backend
+        "Building " ++ show (Map.size unitDirectories) ++ " unit"
+          ++ (if Map.size unitDirectories == 1 then "" else "s")
+          ++ " with the build backend "
+          ++ backend
       exitCode <- rawSystemExitCode verbosity Nothing backend [planFile, unitsFile] Nothing
       case exitCode of
         ExitSuccess -> return unitDirectories
