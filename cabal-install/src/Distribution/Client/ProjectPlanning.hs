@@ -2118,7 +2118,7 @@ elaborateInstallPlan
                 -- 6. Construct the updated local maps
                 let cc_map' = extendConfiguredComponentMap cc cc_map
                     lc_map' = extendLinkedComponentMap lc lc_map
-                    exe_map' = Map.insert cid (inplace_bin_dir elab) exe_map
+                    exe_map' = maybe exe_map (\dir -> Map.insert cid dir exe_map) (inplace_bin_dir elab)
 
                 return ((cc_map', lc_map', exe_map'), elab)
             where
@@ -2182,7 +2182,7 @@ elaborateInstallPlan
                 ]
 
               inplace_bin_dir elab =
-                binDirectoryFor
+                plannedBinDirectoryFor
                   distDirLayout
                   elaboratedSharedConfig
                   elab
@@ -2223,11 +2223,9 @@ elaborateInstallPlan
                     Just (Just n) -> [prettyShow n]
                     _ -> [""]
            in
-            binDirectoryFor
-              distDirLayout
-              elaboratedSharedConfig
-              elab
-              <$> executables
+            mapMaybe
+              (plannedBinDirectoryFor distDirLayout elaboratedSharedConfig elab)
+              executables
 
       elaborateSolverToPackage
         :: NE.NonEmpty NotPerComponentReason
@@ -4659,6 +4657,18 @@ binDirectoryFor
 binDirectoryFor layout config package exe = case elabBuildStyle package of
   BuildAndInstall -> installedBinDirectory config package
   BuildInplaceOnly{} -> inplaceBinRoot layout config package </> exe
+
+-- | Like 'binDirectoryFor', but 'Nothing' for a package that is installed
+-- to a store when the plan is made without one.
+plannedBinDirectoryFor
+  :: DistDirLayout
+  -> ElaboratedSharedConfig
+  -> ElaboratedConfiguredPackage
+  -> FilePath
+  -> Maybe FilePath
+plannedBinDirectoryFor layout config package exe = case elabBuildStyle package of
+  BuildAndInstall -> InstallDirs.bindir <$> elabInstallDirs config package
+  BuildInplaceOnly{} -> Just (inplaceBinRoot layout config package </> exe)
 
 -- package has been built and installed.
 installedBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> FilePath
