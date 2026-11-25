@@ -16,12 +16,17 @@
 --
 -- The backend also provides the C libraries that units find with
 -- pkg-config, so cabal plans with the pkg-config modules that
--- @PROGRAM pkg-config-modules@ prints, not with the host's.
+-- @PROGRAM pkg-config-modules@ prints, not with the host's. When cabal
+-- configures a unit itself, for its tests, benchmarks or repl, it does
+-- so in the environment that @PROGRAM unit-environment@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , buildBackendUnitDirectory
   , readBuildBackendRegistrations
   , readBuildBackendPkgConfigDb
+  , BuildBackendEnvironment (..)
+  , noBuildBackendEnvironment
+  , readBuildBackendUnitEnvironment
   ) where
 
 import Distribution.Client.Compat.Prelude
@@ -79,7 +84,7 @@ buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
       createDirectoryIfMissingVerbose verbosity True (distTempDirectory distDirLayout)
       createDirectoryIfMissingVerbose verbosity True (distBuildBackendInplaceUnitsDirectory distDirLayout)
       createDirectoryIfMissingVerbose verbosity True (storeDirectory storeDirLayout (pkgConfigCompiler shared))
-      LBS.writeFile planFile (Binary.encode (plan, shared))
+      writeBuildBackendPlan planFile plan shared
       writeFile unitsFile $
         unlines [prettyShow unitId ++ "\t" ++ directory | (unitId, directory) <- Map.toList unitDirectories]
       notice verbosity $
@@ -116,6 +121,56 @@ readBuildBackendPkgConfigDb verbosity backend = do
     parseLine line = case break (== ' ') line of
       ("module", ' ' : name) -> return (Left name)
       ("file", ' ' : path) -> return (Right path)
+      _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
+
+-- | The plan in the encoding that the build backend reads.
+writeBuildBackendPlan :: FilePath -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> IO ()
+writeBuildBackendPlan planFile plan shared = LBS.writeFile planFile (Binary.encode (plan, shared))
+
+-- | What a unit needs when cabal configures it itself: directories to
+-- search for programs first, and environment variables.
+data BuildBackendEnvironment = BuildBackendEnvironment
+  { buildBackendProgramDirectories :: [FilePath]
+  , buildBackendVariables :: [(String, String)]
+  }
+
+noBuildBackendEnvironment :: BuildBackendEnvironment
+noBuildBackendEnvironment = BuildBackendEnvironment [] []
+
+-- | The environment in which cabal configures a unit that the backend
+-- provides the C libraries for. cabal runs
+-- @PROGRAM unit-environment PLAN_FILE UNIT_ID DIRECTORY@, which prints a
+-- line @path DIRECTORY@ for each directory to search for programs and a
+-- line @env NAME=VALUE@ for each variable. What they refer to has to stay
+-- as long as @DIRECTORY@ does.
+readBuildBackendUnitEnvironment
+  :: Verbosity
+  -> DistDirLayout
+  -> FilePath
+  -- ^ The build backend.
+  -> ElaboratedInstallPlan
+  -> ElaboratedSharedConfig
+  -> UnitId
+  -> IO BuildBackendEnvironment
+readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unitId = do
+  createDirectoryIfMissingVerbose verbosity True (distTempDirectory distDirLayout)
+  createDirectoryIfMissingVerbose verbosity True (distBuildBackendUnitEnvironmentsDirectory distDirLayout)
+  -- Units are configured in parallel, so each gets a plan file of its own.
+  writeBuildBackendPlan planFile plan shared
+  output <- rawSystemStdout verbosity backend ["unit-environment", planFile, prettyShow unitId, environmentDirectory]
+  entries <- traverse parseLine (lines output)
+  return
+    BuildBackendEnvironment
+      { buildBackendProgramDirectories = [directory | Left directory <- entries]
+      , buildBackendVariables = [variable | Right variable <- entries]
+      }
+  where
+    planFile = distTempDirectory distDirLayout </> "build-backend-plan-" ++ prettyShow unitId
+    environmentDirectory = distBuildBackendUnitEnvironmentsDirectory distDirLayout </> prettyShow unitId
+    parseLine line = case break (== ' ') line of
+      ("path", ' ' : directory) -> return (Left directory)
+      ("env", ' ' : assignment)
+        | (name, '=' : value) <- break (== '=') assignment -> return (Right (name, value))
       _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
 
 -- | The package database entries of a unit that the build backend

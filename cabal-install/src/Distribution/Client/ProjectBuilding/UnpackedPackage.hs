@@ -31,7 +31,12 @@ import Distribution.Client.Compat.Prelude
 import Prelude ()
 
 import Distribution.Client.PackageHash (renderPackageHashInputs)
-import Distribution.Client.ProjectBuilding.BuildBackend (readBuildBackendRegistrations)
+import Distribution.Client.ProjectBuilding.BuildBackend
+  ( BuildBackendEnvironment (..)
+  , noBuildBackendEnvironment
+  , readBuildBackendRegistrations
+  , readBuildBackendUnitEnvironment
+  )
 import Distribution.Client.ProjectBuilding.Types
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Types
@@ -213,8 +218,14 @@ buildAndRegisterUnpackedPackage
     mbLBI <-
       timedDelegate $
         PBConfigurePhase $
-          annotateFailure mlogFile ConfigureFailed $
-            setup
+          annotateFailure mlogFile ConfigureFailed $ do
+            -- The backend provides the C libraries, so configure has to
+            -- run in its environment.
+            backendEnvironment <- case pkgConfigBuildBackend pkgshared of
+              Just backend -> readBuildBackendUnitEnvironment verbosity distDirLayout backend plan pkgshared (elabUnitId pkg)
+              Nothing -> return noBuildBackendEnvironment
+            setupWithBackendEnvironment
+              backendEnvironment
               configureCommand
               Cabal.configCommonFlags
               configureFlags
@@ -460,16 +471,31 @@ buildAndRegisterUnpackedPackage
         -> (Version -> [String])
         -> SetupRunnerArgs setupSpec
         -> IO (SetupRunnerRes setupSpec)
-      setup cmd getCommonFlags flags args wrapperArgs =
+      setup = setupWithBackendEnvironment noBuildBackendEnvironment
+
+      setupWithBackendEnvironment
+        :: (HasCallStack, RightFlagsForPhase flags setupSpec)
+        => BuildBackendEnvironment
+        -> CommandUI flags
+        -> (flags -> CommonSetupFlags)
+        -> (Version -> IO flags)
+        -> (Version -> [String])
+        -> SetupRunnerArgs setupSpec
+        -> IO (SetupRunnerRes setupSpec)
+      setupWithBackendEnvironment backendEnvironment cmd getCommonFlags flags args wrapperArgs =
         withLogging $ \mLogFileHandle ->
           setupWrapper
             (setVerbosityHandles mLogFileHandle verbosity)
             scriptOptions
               { useLoggingHandle = mLogFileHandle
+              , useExtraPathEnv =
+                  buildBackendProgramDirectories backendEnvironment
+                    ++ useExtraPathEnv scriptOptions
               , useExtraEnvOverrides =
                   dataDirsEnvironmentForPlan
                     distDirLayout
                     plan
+                    ++ [(name, Just value) | (name, value) <- buildBackendVariables backendEnvironment]
               }
             (Just (elabPkgDescription pkg))
             cmd

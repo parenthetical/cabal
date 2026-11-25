@@ -1819,6 +1819,7 @@ elaborateInstallPlan
           , pkgConfigInplaceInstallDirs = defaultInstallDirs
           , pkgConfigBuildBackendInplaceUnitsDirectory =
               distBuildBackendInplaceUnitsDirectory <$ flagToMaybe (projectConfigBuildBackend sharedPackageConfig)
+          , pkgConfigBuildBackend = flagToMaybe (projectConfigBuildBackend sharedPackageConfig)
           }
 
       preexistingInstantiatedPkgs :: Map UnitId FullUnitId

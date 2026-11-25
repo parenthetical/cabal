@@ -211,6 +211,8 @@ data ElaboratedSharedConfig = ElaboratedSharedConfig
   , pkgConfigBuildBackendInplaceUnitsDirectory :: Maybe FilePath
   -- ^ Where the build backend links the units that are built in place,
   -- by unit id. 'Nothing' when cabal builds the units itself.
+  , pkgConfigBuildBackend :: Maybe FilePath
+  -- ^ The build backend. 'Nothing' when cabal builds the units itself.
   }
   deriving (Show, Generic)
 
