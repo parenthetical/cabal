@@ -103,12 +103,15 @@ module Distribution.Client.ProjectOrchestration
   ) where
 
 import Distribution.Client.Compat.Prelude
+import Control.Monad (mfilter)
+import System.Environment (lookupEnv)
 import System.Directory
   ( makeAbsolute
   )
 import Prelude ()
 
 import Distribution.Client.ProjectBuilding
+import Distribution.Client.ProjectBuilding.BuildBackend (buildUnitsWithBackend)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectPlanOutput
 import Distribution.Client.ProjectPlanning hiding
@@ -279,14 +282,26 @@ establishProjectBaseContextWithRoot verbosity cliConfig projectRoot currentComma
       (fromNubList . projectConfigProgPathExtra $ projectConfigShared cliConfig)
       (fmap Text.unpack . flagToMaybe . projectConfigHttpTransport $ projectConfigBuildOnly cliConfig)
 
-  (projectConfig, localPackages) <-
+  (projectConfigFromFiles, localPackages) <-
     rebuildProjectConfig
       verbosity
       httpTransport
       distDirLayout
       cliConfig
 
-  let ProjectConfigBuildOnly
+  buildBackendFromEnvironment <- lookupEnv "CABAL_BUILD_BACKEND"
+  let sharedConfigFromFiles = projectConfigShared projectConfigFromFiles
+      projectConfig =
+        projectConfigFromFiles
+          { projectConfigShared =
+              sharedConfigFromFiles
+                { projectConfigBuildBackend =
+                    projectConfigBuildBackend sharedConfigFromFiles
+                      <> maybe Setup.NoFlag Setup.Flag (mfilter (not . null) buildBackendFromEnvironment)
+                }
+          }
+
+      ProjectConfigBuildOnly
         { projectConfigLogsDir
         } = projectConfigBuildOnly projectConfig
 
@@ -295,7 +310,12 @@ establishProjectBaseContextWithRoot verbosity cliConfig projectRoot currentComma
         } = projectConfigShared projectConfig
 
       mlogsDir = Setup.flagToMaybe projectConfigLogsDir
-  mstoreDir <- traverse makeAbsolute (Setup.flagToMaybe projectConfigStoreDir)
+  -- A build backend's units are linked in a store of the project's own.
+  -- The units in cabal's store were built by cabal, and the backend can't
+  -- build on them.
+  mstoreDir <- case projectConfigBuildBackend (projectConfigShared projectConfig) of
+    Setup.Flag _ -> pure (Just (distBuildBackendStoreDirectory distDirLayout))
+    Setup.NoFlag -> traverse makeAbsolute (Setup.flagToMaybe projectConfigStoreDir)
 
   cabalDirLayout <- mkCabalDirLayout mstoreDir mlogsDir
 
@@ -455,7 +475,18 @@ runProjectBuildPhase _ ProjectBaseContext{buildSettings} _
 runProjectBuildPhase
   verbosity
   ProjectBaseContext{..}
-  ProjectBuildContext{..} =
+  ProjectBuildContext{..} = do
+    backendInstalledFilesByUnit <- case projectConfigBuildBackend (projectConfigShared projectConfig) of
+      Setup.Flag backend
+        | not (buildSettingOnlyDownload buildSettings) ->
+            buildUnitsWithBackend
+              verbosity
+              distDirLayout
+              (cabalStoreDirLayout cabalDirLayout)
+              backend
+              elaboratedPlanToExecute
+              elaboratedShared
+      _ -> return Map.empty
     Map.union (previousBuildOutcomes pkgsBuildStatus)
       <$> rebuildTargets
         verbosity
@@ -465,6 +496,7 @@ runProjectBuildPhase
         elaboratedPlanToExecute
         elaboratedShared
         pkgsBuildStatus
+        backendInstalledFilesByUnit
         buildSettings
     where
       previousBuildOutcomes :: BuildStatusMap -> BuildOutcomes

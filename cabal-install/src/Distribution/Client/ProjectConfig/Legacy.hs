@@ -672,6 +672,9 @@ convertLegacyAllPackageFlags globalFlags configFlags configExFlags installFlags 
 
     projectConfigPackageDBs = (fmap . fmap) (interpretPackageDB Nothing) projectConfigPackageDBs_
 
+    -- The legacy format doesn't have the field; CABAL_BUILD_BACKEND sets it.
+    projectConfigBuildBackend = mempty
+
     ConfigFlags
       { configCommonFlags = commonFlags
       , configHcFlavor = projectConfigHcFlavor

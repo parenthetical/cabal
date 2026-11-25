@@ -1,0 +1,104 @@
+-- | Building a plan's units with another program, the build backend,
+-- instead of with cabal's per-unit phases.
+--
+-- cabal runs the program named by the @build-backend@ field or
+-- @CABAL_BUILD_BACKEND@ as @PROGRAM PLAN_FILE UNITS_FILE@. The plan file
+-- has the 'Binary' encoding of the 'ElaboratedInstallPlan' and its
+-- 'ElaboratedSharedConfig'. Each line of the units file is a unit id, a
+-- tab and a path. The program builds those units and makes each path a
+-- link to the unit's installed files: what @Setup copy@ installs under the
+-- unit's prefix, with the library's package database entries in
+-- @package.conf.d@, and the executables of test suites and benchmarks in
+-- @bin@. What a link points to has to stay as long as the link does.
+--
+-- cabal then registers the libraries and runs the tests from the links,
+-- and the commands that look for a unit's files look there.
+module Distribution.Client.ProjectBuilding.BuildBackend
+  ( buildUnitsWithBackend
+  , buildBackendUnitDirectory
+  , readBuildBackendRegistrations
+  ) where
+
+import Distribution.Client.Compat.Prelude
+import Prelude ()
+
+import Distribution.Client.DistDirLayout
+import Distribution.Client.Errors
+import qualified Distribution.Client.InstallPlan as InstallPlan
+import Distribution.Client.ProjectPlanning.Types
+
+import Distribution.InstalledPackageInfo (InstalledPackageInfo, parseInstalledPackageInfo)
+import Distribution.Package (UnitId)
+import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode)
+
+import qualified Data.Binary as Binary
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as LBS
+import qualified Data.Map as Map
+import System.Directory (doesDirectoryExist, listDirectory)
+import System.FilePath (takeExtension, (</>))
+
+-- | Where the build backend links a unit's installed files: the unit's
+-- entry in the store for a unit that is installed, and a directory of the
+-- project's for a unit that is built in place.
+buildBackendUnitDirectory
+  :: DistDirLayout
+  -> StoreDirLayout
+  -> ElaboratedSharedConfig
+  -> ElaboratedConfiguredPackage
+  -> FilePath
+buildBackendUnitDirectory distDirLayout storeDirLayout shared elab = case elabBuildStyle elab of
+  BuildAndInstall -> storePackageDirectory storeDirLayout (pkgConfigCompiler shared) (elabUnitId elab)
+  BuildInplaceOnly{} -> distBuildBackendInplaceUnitsDirectory distDirLayout </> prettyShow (elabUnitId elab)
+
+-- | Build the plan's units that are ready to be built with the backend,
+-- and return the directory of each unit's installed files. A unit with a
+-- repl or haddock target isn't given to the backend: cabal runs those
+-- itself.
+buildUnitsWithBackend
+  :: Verbosity
+  -> DistDirLayout
+  -> StoreDirLayout
+  -> FilePath
+  -- ^ The build backend.
+  -> ElaboratedInstallPlan
+  -> ElaboratedSharedConfig
+  -> IO (Map UnitId FilePath)
+buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
+  | Map.null unitDirectories = return Map.empty
+  | otherwise = do
+      createDirectoryIfMissingVerbose verbosity True (distTempDirectory distDirLayout)
+      createDirectoryIfMissingVerbose verbosity True (distBuildBackendInplaceUnitsDirectory distDirLayout)
+      createDirectoryIfMissingVerbose verbosity True (storeDirectory storeDirLayout (pkgConfigCompiler shared))
+      LBS.writeFile planFile (Binary.encode (plan, shared))
+      writeFile unitsFile $
+        unlines [prettyShow unitId ++ "\t" ++ directory | (unitId, directory) <- Map.toList unitDirectories]
+      notice verbosity $
+        "Building " ++ show (Map.size unitDirectories) ++ " units with the build backend " ++ backend
+      exitCode <- rawSystemExitCode verbosity Nothing backend [planFile, unitsFile] Nothing
+      case exitCode of
+        ExitSuccess -> return unitDirectories
+        ExitFailure code -> dieWithException verbosity $ BuildBackendFailed backend code
+  where
+    planFile = distTempDirectory distDirLayout </> "build-backend-plan"
+    unitsFile = distTempDirectory distDirLayout </> "build-backend-units"
+    unitDirectories =
+      Map.fromList
+        [ (elabUnitId elab, buildBackendUnitDirectory distDirLayout storeDirLayout shared elab)
+        | InstallPlan.Configured elab <- InstallPlan.toList plan
+        , null (elabReplTarget elab)
+        , null (elabHaddockTargets elab)
+        ]
+
+-- | The package database entries of a unit that the build backend
+-- installed, from its @package.conf.d@.
+readBuildBackendRegistrations :: FilePath -> IO [InstalledPackageInfo]
+readBuildBackendRegistrations installedFiles = do
+  let database = installedFiles </> "package.conf.d"
+  exists <- doesDirectoryExist database
+  entries <- if exists then filter ((== ".conf") . takeExtension) <$> listDirectory database else return []
+  for entries $ \entry -> do
+    contents <- BS.readFile (database </> entry)
+    case parseInstalledPackageInfo contents of
+      Right (_, registration) -> return registration
+      Left problems -> fail $ "cannot read " ++ database </> entry ++ ": " ++ unwords (toList problems)

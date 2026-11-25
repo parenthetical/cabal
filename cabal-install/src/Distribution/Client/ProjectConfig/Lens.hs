@@ -186,6 +186,10 @@ projectConfigStoreDir :: Lens' ProjectConfigShared (Flag FilePath)
 projectConfigStoreDir f s = fmap (\x -> s{T.projectConfigStoreDir = x}) (f (T.projectConfigStoreDir s))
 {-# INLINEABLE projectConfigStoreDir #-}
 
+projectConfigBuildBackend :: Lens' ProjectConfigShared (Flag FilePath)
+projectConfigBuildBackend f s = fmap (\x -> s{T.projectConfigBuildBackend = x}) (f (T.projectConfigBuildBackend s))
+{-# INLINEABLE projectConfigBuildBackend #-}
+
 projectConfigPerComponent :: Lens' ProjectConfigShared (Flag Bool)
 projectConfigPerComponent f s = fmap (\x -> s{T.projectConfigPerComponent = x}) (f (T.projectConfigPerComponent s))
 {-# INLINEABLE projectConfigPerComponent #-}

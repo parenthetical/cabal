@@ -65,19 +65,19 @@ newPackageFileMonitor
     PackageFileMonitor
       { pkgFileMonitorConfig =
           FileMonitor
-            { fileMonitorCacheFile = distPackageCacheFile dparams "config"
+            { fileMonitorCacheFile = distPackageCacheFile dparams (packageCacheFileName shared "config")
             , fileMonitorKeyValid = (==) `on` normaliseConfiguredPackage shared
             , fileMonitorCheckIfOnlyValueChanged = False
             }
       , pkgFileMonitorBuild =
           FileMonitor
-            { fileMonitorCacheFile = distPackageCacheFile dparams "build"
+            { fileMonitorCacheFile = distPackageCacheFile dparams (packageCacheFileName shared "build")
             , fileMonitorKeyValid = \componentsToBuild componentsAlreadyBuilt ->
                 componentsToBuild `Set.isSubsetOf` componentsAlreadyBuilt
             , fileMonitorCheckIfOnlyValueChanged = True
             }
       , pkgFileMonitorReg =
-          newFileMonitor (distPackageCacheFile dparams "registration")
+          newFileMonitor (distPackageCacheFile dparams (packageCacheFileName shared "registration"))
       }
 
 -- | Helper function for 'checkPackageFileMonitorChanged',

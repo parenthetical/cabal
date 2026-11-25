@@ -94,6 +94,7 @@ module Distribution.Client.ProjectPlanning
 
     -- * Path construction
   , binDirectoryFor
+  , buildBackendBinDirectory
   , binDirectories
   , storePackageInstallDirs
   , storePackageInstallDirs'
@@ -1812,6 +1813,8 @@ elaborateInstallPlan
           , pkgConfigInplacePackageDB = distPackageDB (compilerId compiler)
           , pkgConfigStoreDirectory = (\layout -> storeDirectory layout compiler) <$> storeDirLayout
           , pkgConfigInplaceInstallDirs = defaultInstallDirs
+          , pkgConfigBuildBackendInplaceUnitsDirectory =
+              distBuildBackendInplaceUnitsDirectory <$ flagToMaybe (projectConfigBuildBackend sharedPackageConfig)
           }
 
       preexistingInstantiatedPkgs :: Map UnitId FullUnitId
@@ -2871,6 +2874,9 @@ binDirectories layout config package = case elabBuildStyle package of
   -- to put any executables in it, that will just clog up the PATH
   _ | noExecutables -> []
   BuildAndInstall -> [installedBinDirectory config package]
+  BuildInplaceOnly{}
+    | Just inplaceUnitsDirectory <- pkgConfigBuildBackendInplaceUnitsDirectory config ->
+        [buildBackendBinDirectory inplaceUnitsDirectory package]
   BuildInplaceOnly{} -> map (root </>) $ case elabPkgOrComp package of
     ElabComponent comp -> case compSolverName comp of
       CD.ComponentExe n -> [prettyShow n]
@@ -4325,9 +4331,10 @@ setupHsBuildArgs (ElaboratedConfiguredPackage{elabPkgOrComp = ElabComponent _}) 
 
 setupHsTestFlags
   :: ElaboratedConfiguredPackage
+  -> ElaboratedSharedConfig
   -> Cabal.CommonSetupFlags
   -> Cabal.TestFlags
-setupHsTestFlags (ElaboratedConfiguredPackage{..}) common =
+setupHsTestFlags elab@(ElaboratedConfiguredPackage{..}) sharedConfig common =
   Cabal.TestFlags
     { testCommonFlags = common
     , testMachineLog = maybeToFlag elabTestMachineLog
@@ -4336,8 +4343,16 @@ setupHsTestFlags (ElaboratedConfiguredPackage{..}) common =
     , testKeepTix = toFlag elabTestKeepTix
     , testWrapper = maybeToFlag elabTestWrapper
     , testFailWhenNoTestSuites = toFlag elabTestFailWhenNoTestSuites
+    , testExecutableDirectory = buildBackendExecutableDirectory elab sharedConfig
     , testOptions = elabTestTestOptions
     }
+
+-- | A build backend's test suites and benchmarks are in its output, not in
+-- the build directory.
+buildBackendExecutableDirectory :: ElaboratedConfiguredPackage -> ElaboratedSharedConfig -> Flag FilePath
+buildBackendExecutableDirectory elab sharedConfig = case pkgConfigBuildBackendInplaceUnitsDirectory sharedConfig of
+  Just inplaceUnitsDirectory | isInplaceBuildStyle (elabBuildStyle elab) -> toFlag (buildBackendBinDirectory inplaceUnitsDirectory elab)
+  _ -> NoFlag
 
 setupHsTestArgs :: ElaboratedConfiguredPackage -> [String]
 -- TODO: Does the issue #3335 affects test as well
@@ -4349,9 +4364,10 @@ setupHsBenchFlags
   -> ElaboratedSharedConfig
   -> Cabal.CommonSetupFlags
   -> Cabal.BenchmarkFlags
-setupHsBenchFlags (ElaboratedConfiguredPackage{..}) _ common =
+setupHsBenchFlags elab@(ElaboratedConfiguredPackage{..}) sharedConfig common =
   Cabal.BenchmarkFlags
     { benchmarkCommonFlags = common
+    , benchmarkExecutableDirectory = buildBackendExecutableDirectory elab sharedConfig
     , benchmarkOptions = elabBenchmarkOptions
     }
 
@@ -4656,7 +4672,15 @@ binDirectoryFor
   -> FilePath
 binDirectoryFor layout config package exe = case elabBuildStyle package of
   BuildAndInstall -> installedBinDirectory config package
-  BuildInplaceOnly{} -> inplaceBinRoot layout config package </> exe
+  BuildInplaceOnly{}
+    | Just inplaceUnitsDirectory <- pkgConfigBuildBackendInplaceUnitsDirectory config ->
+        buildBackendBinDirectory inplaceUnitsDirectory package
+    | otherwise -> inplaceBinRoot layout config package </> exe
+
+-- | The directory with the executables of a unit that a build backend
+-- built in place.
+buildBackendBinDirectory :: FilePath -> ElaboratedConfiguredPackage -> FilePath
+buildBackendBinDirectory inplaceUnitsDirectory package = inplaceUnitsDirectory </> prettyShow (elabUnitId package) </> "bin"
 
 -- | Like 'binDirectoryFor', but 'Nothing' for a package that is installed
 -- to a store when the plan is made without one.
@@ -4668,7 +4692,7 @@ plannedBinDirectoryFor
   -> Maybe FilePath
 plannedBinDirectoryFor layout config package exe = case elabBuildStyle package of
   BuildAndInstall -> InstallDirs.bindir <$> elabInstallDirs config package
-  BuildInplaceOnly{} -> Just (inplaceBinRoot layout config package </> exe)
+  BuildInplaceOnly{} -> Just (binDirectoryFor layout config package exe)
 
 -- package has been built and installed.
 installedBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> FilePath

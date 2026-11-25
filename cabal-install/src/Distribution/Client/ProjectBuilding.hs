@@ -96,7 +96,7 @@ import Distribution.Client.Errors
 import Distribution.Simple.Flag (fromFlagOrDefault)
 
 import Distribution.Client.ProjectBuilding.PackageFileMonitor
-import Distribution.Client.ProjectBuilding.UnpackedPackage (annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage)
+import Distribution.Client.ProjectBuilding.UnpackedPackage (annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, installBuildBackendUnit)
 
 ------------------------------------------------------------------------------
 
@@ -332,6 +332,9 @@ rebuildTargets
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> BuildStatusMap
+  -> Map UnitId FilePath
+  -- ^ The installed files of the units that a build backend built.
+  -- See "Distribution.Client.ProjectBuilding.BuildBackend".
   -> BuildTimeSettings
   -> IO BuildOutcomes
 rebuildTargets
@@ -347,6 +350,7 @@ rebuildTargets
     , pkgConfigCompilerProgs = progdb
     }
   pkgsBuildStatus
+  backendInstalledFilesByUnit
   buildSettings@BuildTimeSettings
     { buildSettingNumJobs
     , buildSettingKeepGoing
@@ -390,6 +394,7 @@ rebuildTargets
             withRepoCtx
             installPlan
             pkgsBuildStatus
+            (Map.keysSet backendInstalledFilesByUnit)
             $ \downloadMap ->
               -- For each package in the plan, in dependency order, but in parallel...
               InstallPlan.execute
@@ -416,6 +421,7 @@ rebuildTargets
                       ipiTVar
                       pkg
                       pkgBuildStatus
+                      (Map.lookup (nodeKey pkg) backendInstalledFilesByUnit)
 
         -- Once the units are built, run their benchmarks.
         -- See Note [Running benchmarks]
@@ -460,7 +466,10 @@ rebuildTargets
 
       packagesToDownload :: [ElaboratedConfiguredPackage]
       packagesToDownload =
-        [ elab | InstallPlan.Configured elab <- InstallPlan.reverseTopologicalOrder installPlan, isRemote $ elabPkgSourceLocation elab
+        [ elab
+        | InstallPlan.Configured elab <- InstallPlan.reverseTopologicalOrder installPlan
+        , isRemote $ elabPkgSourceLocation elab
+        , not (Map.member (elabUnitId elab) backendInstalledFilesByUnit)
         ]
         where
           isRemote :: PackageLocation a -> Bool
@@ -602,6 +611,8 @@ rebuildTarget
   -> TVar InstalledPackageIndex
   -> ElaboratedReadyPackage
   -> BuildStatus
+  -> Maybe FilePath
+  -- ^ The unit's installed files, when a build backend built it.
   -> IO BuildResult
 rebuildTarget
   verbosity
@@ -617,6 +628,7 @@ rebuildTarget
   ipiTVar
   rpkg@(ReadyPackage pkg)
   pkgBuildStatus
+  backendInstalledFiles
     -- Technically, doing the --only-download filtering only in this function is
     -- not perfect. We could also prune the plan at an earlier stage, like it's
     -- done with --only-dependencies. But...
@@ -637,12 +649,25 @@ rebuildTarget
             , buildResultLogFile = Nothing
             , buildResultBenchmark = Nothing
             }
+    | Just installedFiles <- backendInstalledFiles =
+        case (elabBuildStyle pkg, pkgBuildStatus) of
+          (BuildAndInstall, _) ->
+            installBuildBackendUnit
+              verbosity
+              registerLock
+              sharedPackageConfig
+              rpkg
+              ipiTVar
+              installedFiles
+          (BuildInplaceOnly{}, BuildStatusRebuild srcdir status) ->
+            rebuildPhase status (Just installedFiles) (makeSymbolicPath srcdir)
+          _ -> unexpectedState
     | otherwise =
         -- We rely on the 'BuildStatus' to decide which phase to start from:
         case pkgBuildStatus of
           BuildStatusDownload -> downloadPhase
           BuildStatusUnpack tarball -> unpackTarballPhase tarball
-          BuildStatusRebuild srcdir status -> rebuildPhase status (makeSymbolicPath srcdir)
+          BuildStatusRebuild srcdir status -> rebuildPhase status Nothing (makeSymbolicPath srcdir)
           -- TODO: perhaps re-nest the types to make these impossible
           BuildStatusPreExisting{} -> unexpectedState
           BuildStatusInstalled{} -> unexpectedState
@@ -671,7 +696,7 @@ rebuildTarget
           (elabPkgDescriptionOverride pkg)
           $ case elabBuildStyle pkg of
             BuildAndInstall -> buildAndInstall
-            BuildInplaceOnly{} -> buildInplace buildStatus
+            BuildInplaceOnly{} -> buildInplace buildStatus Nothing
               where
                 buildStatus = BuildStatusConfigure MonitorFirstRun
 
@@ -679,12 +704,13 @@ rebuildTarget
       -- 'BuildInplaceOnly' style packages. 'BuildAndInstall' style packages
       -- would only start from download or unpack phases.
       --
-      rebuildPhase :: BuildStatusRebuild -> SymbolicPath CWD (Dir Pkg) -> IO BuildResult
-      rebuildPhase buildStatus srcdir =
+      rebuildPhase :: BuildStatusRebuild -> Maybe FilePath -> SymbolicPath CWD (Dir Pkg) -> IO BuildResult
+      rebuildPhase buildStatus backendInstalledFiles srcdir =
         assert
           (isInplaceBuildStyle $ elabBuildStyle pkg)
           buildInplace
           buildStatus
+          backendInstalledFiles
           srcdir
           builddir
         where
@@ -711,8 +737,8 @@ rebuildTarget
           srcdir
           builddir
 
-      buildInplace :: BuildStatusRebuild -> SymbolicPath CWD (Dir Pkg) -> SymbolicPath Pkg (Dir Dist) -> IO BuildResult
-      buildInplace buildStatus srcdir builddir =
+      buildInplace :: BuildStatusRebuild -> Maybe FilePath -> SymbolicPath CWD (Dir Pkg) -> SymbolicPath Pkg (Dir Dist) -> IO BuildResult
+      buildInplace buildStatus backendInstalledFiles srcdir builddir =
         -- TODO: [nice to have] use a relative build dir rather than absolute
         buildInplaceUnpackedPackage
           verbosity
@@ -726,6 +752,7 @@ rebuildTarget
           rpkg
           ipiTVar
           buildStatus
+          backendInstalledFiles
           srcdir
           builddir
 
@@ -746,9 +773,11 @@ asyncDownloadPackages
   -> ((RepoContext -> IO a) -> IO a)
   -> ElaboratedInstallPlan
   -> BuildStatusMap
+  -> Set UnitId
+  -- ^ The units that a build backend built, which aren't downloaded.
   -> (AsyncFetchMap -> IO a)
   -> IO a
-asyncDownloadPackages verbosity withRepoCtx installPlan pkgsBuildStatus body
+asyncDownloadPackages verbosity withRepoCtx installPlan pkgsBuildStatus unitsBuiltByBackend body
   | null pkgsToDownload = body Map.empty
   | otherwise = withRepoCtx $ \repoctx ->
       asyncFetchPackages
@@ -766,6 +795,7 @@ asyncDownloadPackages verbosity withRepoCtx installPlan pkgsBuildStatus body
         , let uid = installedUnitId elab
               pkgBuildStatus = Map.findWithDefault (error "asyncDownloadPackages") uid pkgsBuildStatus
         , BuildStatusDownload <- [pkgBuildStatus]
+        , not (Set.member uid unitsBuiltByBackend)
         ]
 
 -- | Check if a package needs downloading, and if so expect to find a download

@@ -35,6 +35,7 @@ import Distribution.Client.NixStyleOptions
   )
 import Distribution.Client.ProjectOrchestration hiding (distDirLayout, targetsMap)
 import qualified Distribution.Client.ProjectOrchestration as Orchestration (distDirLayout, targetsMap)
+import Distribution.Client.ProjectPlanning (buildBackendBinDirectory)
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.ScriptUtils
   ( AcceptNoTargets (..)
@@ -209,10 +210,14 @@ listbinAction flags args globalFlags = do
 
         -- here and in PlanOutput,
         -- use binDirectoryFor?
-        bin_file' s =
-          if isInplaceBuildStyle (elabBuildStyle elab)
-            then dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
-            else InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> prettyShow s <.> exeExtension plat
+        bin_file' s
+          | isInplaceBuildStyle (elabBuildStyle elab)
+          , Just inplaceUnitsDirectory <- pkgConfigBuildBackendInplaceUnitsDirectory elaboratedSharedConfig =
+              buildBackendBinDirectory inplaceUnitsDirectory elab </> prettyShow s <.> exeExtension plat
+          | isInplaceBuildStyle (elabBuildStyle elab) =
+              dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
+          | otherwise =
+              InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> prettyShow s <.> exeExtension plat
 
         flib_file' s =
           if isInplaceBuildStyle (elabBuildStyle elab)

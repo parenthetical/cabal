@@ -22,6 +22,7 @@ module Distribution.Client.ProjectPlanning.Types
   , elabSetupDependencies
   , elabPkgConfigDependencies
   , elabInplaceDependencyBuildCacheFiles
+  , packageCacheFileName
   , elabRequiresRegistration
   , elabPackageDBStack
   , elabInstallDirs
@@ -207,6 +208,9 @@ data ElaboratedSharedConfig = ElaboratedSharedConfig
   -- ^ The store's directory for 'pkgConfigCompiler'. 'Nothing' when the
   -- plan isn't made for a store.
   , pkgConfigInplaceInstallDirs :: InstallDirs.InstallDirTemplates
+  , pkgConfigBuildBackendInplaceUnitsDirectory :: Maybe FilePath
+  -- ^ Where the build backend links the units that are built in place,
+  -- by unit id. 'Nothing' when cabal builds the units itself.
   }
   deriving (Show, Generic)
 
@@ -755,7 +759,15 @@ elabInplaceDependencyBuildCacheFiles layout sconf plan root_elab =
   where
     go = InstallPlan.foldPlanPackage (const []) $ \elab -> do
       guard (isInplaceBuildStyle (elabBuildStyle elab))
-      return $ distPackageCacheFile layout (elabDistDirParams sconf elab) "build"
+      return $ distPackageCacheFile layout (elabDistDirParams sconf elab) (packageCacheFileName sconf "build")
+
+-- | The name of one of a package's cache files. Builds by a build backend
+-- keep their own cache files, so that turning the backend on or off
+-- builds the package again.
+packageCacheFileName :: ElaboratedSharedConfig -> String -> String
+packageCacheFileName shared name = case pkgConfigBuildBackendInplaceUnitsDirectory shared of
+  Just _ -> "build-backend-" ++ name
+  Nothing -> name
 
 -- | Some extra metadata associated with an
 -- 'ElaboratedConfiguredPackage' which indicates that the "package"

@@ -16,6 +16,7 @@
 module Distribution.Client.ProjectBuilding.UnpackedPackage
   ( buildInplaceUnpackedPackage
   , buildAndInstallUnpackedPackage
+  , installBuildBackendUnit
 
     -- ** Auxiliary definitions
   , buildAndRegisterUnpackedPackage
@@ -30,6 +31,7 @@ import Distribution.Client.Compat.Prelude
 import Prelude ()
 
 import Distribution.Client.PackageHash (renderPackageHashInputs)
+import Distribution.Client.ProjectBuilding.BuildBackend (readBuildBackendRegistrations)
 import Distribution.Client.ProjectBuilding.Types
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Types
@@ -406,6 +408,7 @@ buildAndRegisterUnpackedPackage
         flip filterTestFlags v $
           setupHsTestFlags
             pkg
+            pkgshared
             (commonFlags $ testArgs v)
       testArgs _ = setupHsTestArgs pkg
 
@@ -535,6 +538,10 @@ buildInplaceUnpackedPackage
   -> ElaboratedReadyPackage
   -> TVar InstalledPackageIndex
   -> BuildStatusRebuild
+  -> Maybe FilePath
+  -- ^ The unit's installed files, when a build backend built it. Then
+  -- the unit is configured only to run its tests or benchmarks, and its
+  -- library is registered from the backend's package database entry.
   -> SymbolicPath CWD (Dir Pkg)
   -> SymbolicPath Pkg (Dir Dist)
   -> IO BuildResult
@@ -549,11 +556,16 @@ buildInplaceUnpackedPackage
   buildSettings@BuildTimeSettings{buildSettingHaddockOpen}
   registerLock
   cacheLock
-  pkgshared@ElaboratedSharedConfig{pkgConfigPlatform = Platform _ os}
+  pkgshared@ElaboratedSharedConfig
+    { pkgConfigPlatform = Platform _ os
+    , pkgConfigCompiler = compiler
+    , pkgConfigCompilerProgs = progdb
+    }
   plan
   rpkg@(ReadyPackage pkg)
   ipiTVar
   buildStatus
+  backendInstalledFiles
   srcdir
   builddir = do
     -- TODO: [code cleanup] there is duplication between the
@@ -581,14 +593,20 @@ buildInplaceUnpackedPackage
         builddir
         Nothing -- no log file for inplace builds!
         $ \case
-          PBConfigurePhase{runConfigure} ->
-            whenReconfigure $ do
-              mbLBI <- runConfigure
-              invalidatePackageRegFileMonitor packageFileMonitor
-              updatePackageConfigFileMonitor packageFileMonitor (getSymbolicPath srcdir) pkg
-              return mbLBI
-          PBBuildPhase{runBuild} ->
-            whenRebuild $ withFileMonitor runBuild
+          PBConfigurePhase{runConfigure}
+            | isJust backendInstalledFiles ->
+                configureForBackendUnit runConfigure
+            | otherwise ->
+                whenReconfigure $ do
+                  mbLBI <- runConfigure
+                  invalidatePackageRegFileMonitor packageFileMonitor
+                  updatePackageConfigFileMonitor packageFileMonitor (getSymbolicPath srcdir) pkg
+                  return mbLBI
+          PBBuildPhase{runBuild}
+            | isJust backendInstalledFiles ->
+                whenRebuild $ withFileMonitor (return [])
+            | otherwise ->
+                whenRebuild $ withFileMonitor runBuild
           PBReplPhase{runRepl} ->
             withFileMonitor runRepl
           PBHaddockPhase{runHaddock} -> do
@@ -625,10 +643,12 @@ buildInplaceUnpackedPackage
               mipkg <-
                 if elabRequiresRegistration pkg
                   then do
-                    ipkg <-
-                      runRegister
-                        (elabPackageDBStack pkgshared pkg)
-                        Cabal.defaultRegisterOptions
+                    ipkg <- case backendInstalledFiles of
+                      Just installedFiles -> registerBuildBackendLibrary installedFiles
+                      Nothing ->
+                        runRegister
+                          (elabPackageDBStack pkgshared pkg)
+                          Cabal.defaultRegisterOptions
                     -- Keep the per-project running InstalledPackageIndex up to date.
                     -- See (ProjIPI2) from Note [Per-project InstalledPackageIndex]
                     -- in Distribution.Client.ProjectBuilding.
@@ -698,6 +718,39 @@ buildInplaceUnpackedPackage
           (monitors ++ monitors' ++ dep_monitors)
           buildResult
 
+      -- A build backend's unit is configured only for running its tests
+      -- or benchmarks, which read the configuration.
+      configureForBackendUnit :: IO (Maybe Cabal.LocalBuildInfo) -> IO (Maybe Cabal.LocalBuildInfo)
+      configureForBackendUnit configure = do
+        mbLBI <-
+          if null (elabTestTargets pkg) && null (elabBenchTargets pkg)
+            then return Nothing
+            else configure
+        case buildStatus of
+          BuildStatusConfigure _ -> do
+            invalidatePackageRegFileMonitor packageFileMonitor
+            updatePackageConfigFileMonitor packageFileMonitor (getSymbolicPath srcdir) pkg
+          _ -> return ()
+        return mbLBI
+
+      registerBuildBackendLibrary :: FilePath -> IO InstalledPackageInfo
+      registerBuildBackendLibrary installedFiles =
+        annotateFailureNoLog InstallFailed $ do
+          registrations <- readBuildBackendRegistrations installedFiles
+          for_ registrations $ \registration ->
+            criticalSection registerLock $
+              Cabal.registerPackage
+                verbosity
+                compiler
+                progdb
+                Nothing
+                (coercePackageDBStack (elabPackageDBStack pkgshared pkg))
+                registration
+                Cabal.defaultRegisterOptions
+          case filter ((== installedUnitId rpkg) . Installed.installedUnitId) registrations of
+            registration : _ -> return registration
+            [] -> fail $ installedFiles ++ " doesn't have a package database entry for " ++ prettyShow (installedUnitId rpkg)
+
       whenReconfigure :: IO (Maybe Cabal.LocalBuildInfo) -> IO (Maybe Cabal.LocalBuildInfo)
       whenReconfigure configure_action =
         case buildStatus of
@@ -712,6 +765,9 @@ buildInplaceUnpackedPackage
               -- version of cabal-install). We can't use it at all, so we must
               -- re-configure.
               Left Cabal.ConfigStateFileBadVersion{} -> configure_action
+              -- A build backend builds a unit without configuring it here.
+              Left Cabal.ConfigStateFileMissing{}
+                | isJust (pkgConfigBuildBackendInplaceUnitsDirectory pkgshared) -> configure_action
               -- Other errors reflect genuine problems: re-throw them.
               Left err -> throwIO err
               Right lbi_wo_programs -> do
@@ -741,7 +797,10 @@ buildInplaceUnpackedPackage
           -- No need to update ipiTVar: the InstalledPackageInfo for this package
           -- was picked up at startup.
           -- See Note [Per-project InstalledPackageIndex] in Distribution.Client.ProjectBuilding.
-          BuildStatusBuild (Just _) _ ->
+          -- A build backend's new build is in a new place, so its library is
+          -- registered again.
+          BuildStatusBuild (Just _) _
+            | isNothing backendInstalledFiles ->
             info verbosity "whenReRegister: previously registered"
           -- There is nothing to register
           _
@@ -955,6 +1014,54 @@ buildAndInstallUnpackedPackage
           Just logFile -> do
             createDirectoryIfMissing True (takeDirectory logFile)
             removeFileForcibly logFile
+
+-- | Register the libraries of a unit that a build backend built and
+-- installed, in the store's package database, as
+-- 'buildAndInstallUnpackedPackage' does for a unit that cabal installs.
+installBuildBackendUnit
+  :: Verbosity
+  -> Lock
+  -- ^ Serialises package registration
+  -> ElaboratedSharedConfig
+  -> ElaboratedReadyPackage
+  -> TVar InstalledPackageIndex
+  -> FilePath
+  -- ^ The unit's installed files
+  -> IO BuildResult
+installBuildBackendUnit
+  verbosity
+  registerLock
+  pkgshared@ElaboratedSharedConfig
+    { pkgConfigCompiler = compiler
+    , pkgConfigCompilerProgs = progdb
+    }
+  (ReadyPackage pkg)
+  ipiTVar
+  installedFiles = do
+    when (elabRequiresRegistration pkg) $
+      annotateFailureNoLog InstallFailed $ do
+        registrations <- readBuildBackendRegistrations installedFiles
+        for_ registrations $ \registration -> do
+          criticalSection registerLock $
+            Cabal.registerPackage
+              verbosity
+              compiler
+              progdb
+              Nothing
+              (coercePackageDBStack (elabPackageDBStack pkgshared pkg))
+              registration
+              Cabal.defaultRegisterOptions
+                { Cabal.registerMultiInstance = True
+                , Cabal.registerSuppressFilesCheck = True
+                }
+          atomically $ modifyTVar ipiTVar (PackageIndex.insert registration)
+    return
+      BuildResult
+        { buildResultDocs = DocsNotTried
+        , buildResultTests = TestsNotTried
+        , buildResultLogFile = Nothing
+        , buildResultBenchmark = Nothing
+        }
 
 -- | The copy part of the installation phase when doing build-and-install
 copyPkgFiles
