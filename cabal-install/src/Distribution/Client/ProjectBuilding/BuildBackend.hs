@@ -25,6 +25,7 @@
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , buildBackendUnitDirectory
+  , registerBuildBackendUnits
   , readBuildBackendRegistrations
   , readBuildBackendPkgConfigDb
   , BuildBackendEnvironment (..)
@@ -43,9 +44,13 @@ import Distribution.Client.RebuildMonad (Rebuild, monitorFileHashed, monitorFile
 
 import Distribution.Client.Types.PackageLocation (PackageLocation (..))
 import qualified Distribution.Compat.Graph as Graph
+import Distribution.Compiler (CompilerFlavor (GHC))
 import Distribution.InstalledPackageInfo (InstalledPackageInfo, parseInstalledPackageInfo)
 import Distribution.Package (UnitId)
-import Distribution.Simple.Errors (CabalException (RawSystemStdout))
+import Distribution.Simple.Compiler (coercePackageDBStack, compilerFlavor, registrationPackageDB)
+import Distribution.Simple.Errors (CabalException (RawSystemStdout, RegisMultiplePkgNotSupported))
+import qualified Distribution.Simple.GHC as GHC
+import qualified Distribution.Simple.Program.HcPkg as HcPkg
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode, rawSystemStdInOut, rawSystemStdout)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
@@ -225,6 +230,30 @@ readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unit
       ("env", ' ' : assignment)
         | (name, '=' : value) <- break (== '=') assignment -> return (Right (name, value))
       _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
+
+-- | Register the libraries that the build backend installed in the store,
+-- and return their package database entries. It writes all the entries
+-- first, so each database is recached once instead of once per unit.
+registerBuildBackendUnits
+  :: Verbosity
+  -> ElaboratedSharedConfig
+  -> [(ElaboratedConfiguredPackage, FilePath)]
+  -- ^ The units that the backend installed in the store, with their
+  -- installed files.
+  -> IO [InstalledPackageInfo]
+registerBuildBackendUnits verbosity shared installedUnits = do
+  registrationsByDatabase <-
+    for [(elab, installedFiles) | (elab, installedFiles) <- installedUnits, elabRequiresRegistration elab] $
+      \(elab, installedFiles) -> do
+        registrations <- readBuildBackendRegistrations installedFiles
+        return (registrationPackageDB (coercePackageDBStack (elabPackageDBStack shared elab)), registrations)
+  unless (null registrationsByDatabase || compilerFlavor (pkgConfigCompiler shared) == GHC) $
+    dieWithException verbosity RegisMultiplePkgNotSupported
+  for_ registrationsByDatabase $ \(database, registrations) ->
+    for_ registrations (HcPkg.writeRegistrationFileDirectly verbosity Nothing database)
+  for_ (nub (map fst registrationsByDatabase)) $
+    HcPkg.recache (GHC.hcPkgInfo (pkgConfigCompilerProgs shared)) verbosity Nothing
+  return (concatMap snd registrationsByDatabase)
 
 -- | The package database entries of a unit that the build backend
 -- installed, from its @package.conf.d@.

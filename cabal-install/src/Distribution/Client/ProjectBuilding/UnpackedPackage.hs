@@ -16,7 +16,6 @@
 module Distribution.Client.ProjectBuilding.UnpackedPackage
   ( buildInplaceUnpackedPackage
   , buildAndInstallUnpackedPackage
-  , installBuildBackendUnit
 
     -- ** Auxiliary definitions
   , buildAndRegisterUnpackedPackage
@@ -1040,54 +1039,6 @@ buildAndInstallUnpackedPackage
           Just logFile -> do
             createDirectoryIfMissing True (takeDirectory logFile)
             removeFileForcibly logFile
-
--- | Register the libraries of a unit that a build backend built and
--- installed, in the store's package database, as
--- 'buildAndInstallUnpackedPackage' does for a unit that cabal installs.
-installBuildBackendUnit
-  :: Verbosity
-  -> Lock
-  -- ^ Serialises package registration
-  -> ElaboratedSharedConfig
-  -> ElaboratedReadyPackage
-  -> TVar InstalledPackageIndex
-  -> FilePath
-  -- ^ The unit's installed files
-  -> IO BuildResult
-installBuildBackendUnit
-  verbosity
-  registerLock
-  pkgshared@ElaboratedSharedConfig
-    { pkgConfigCompiler = compiler
-    , pkgConfigCompilerProgs = progdb
-    }
-  (ReadyPackage pkg)
-  ipiTVar
-  installedFiles = do
-    when (elabRequiresRegistration pkg) $
-      annotateFailureNoLog InstallFailed $ do
-        registrations <- readBuildBackendRegistrations installedFiles
-        for_ registrations $ \registration -> do
-          criticalSection registerLock $
-            Cabal.registerPackage
-              verbosity
-              compiler
-              progdb
-              Nothing
-              (coercePackageDBStack (elabPackageDBStack pkgshared pkg))
-              registration
-              Cabal.defaultRegisterOptions
-                { Cabal.registerMultiInstance = True
-                , Cabal.registerSuppressFilesCheck = True
-                }
-          atomically $ modifyTVar ipiTVar (PackageIndex.insert registration)
-    return
-      BuildResult
-        { buildResultDocs = DocsNotTried
-        , buildResultTests = TestsNotTried
-        , buildResultLogFile = Nothing
-        , buildResultBenchmark = Nothing
-        }
 
 -- | The copy part of the installation phase when doing build-and-install
 copyPkgFiles

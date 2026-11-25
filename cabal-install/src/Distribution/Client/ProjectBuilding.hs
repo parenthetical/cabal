@@ -88,6 +88,7 @@ import Control.Exception (assert, handle, try)
 import Data.Either (isLeft)
 import qualified Distribution.Client.IndexUtils as IndexUtils
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
+import qualified Distribution.Simple.PackageIndex as PackageIndex
 import System.Directory (doesDirectoryExist, doesFileExist, renameDirectory)
 import System.FilePath (makeRelative, normalise, takeDirectory, takeFileName, (<.>), (</>))
 import System.Semaphore (SemaphoreIdentifier)
@@ -96,7 +97,8 @@ import Distribution.Client.Errors
 import Distribution.Simple.Flag (fromFlagOrDefault)
 
 import Distribution.Client.ProjectBuilding.PackageFileMonitor
-import Distribution.Client.ProjectBuilding.UnpackedPackage (annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, installBuildBackendUnit)
+import Distribution.Client.ProjectBuilding.BuildBackend (registerBuildBackendUnits)
+import Distribution.Client.ProjectBuilding.UnpackedPackage (annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage)
 
 ------------------------------------------------------------------------------
 
@@ -382,7 +384,16 @@ rebuildTargets
           if null packageDBsToUse
             then return mempty
             else IndexUtils.getInstalledPackages verbosity compiler packageDBsToUse progdb
-        ipiTVar <- newTVarIO initialIPI
+        backendRegistrations <-
+          registerBuildBackendUnits
+            verbosity
+            sharedPackageConfig
+            [ (elab, installedFiles)
+            | InstallPlan.Configured elab <- InstallPlan.toList installPlan
+            , BuildAndInstall <- [elabBuildStyle elab]
+            , Just installedFiles <- [Map.lookup (elabUnitId elab) backendInstalledFilesByUnit]
+            ]
+        ipiTVar <- newTVarIO (foldr PackageIndex.insert initialIPI backendRegistrations)
 
         -- Concurrency control: create the job controller and concurrency limits
         -- for downloading, building and installing.
@@ -651,14 +662,15 @@ rebuildTarget
             }
     | Just installedFiles <- backendInstalledFiles =
         case (elabBuildStyle pkg, pkgBuildStatus) of
+          -- 'rebuildTargets' registered the unit before executing the plan.
           (BuildAndInstall, _) ->
-            installBuildBackendUnit
-              verbosity
-              registerLock
-              sharedPackageConfig
-              rpkg
-              ipiTVar
-              installedFiles
+            return
+              BuildResult
+                { buildResultDocs = DocsNotTried
+                , buildResultTests = TestsNotTried
+                , buildResultLogFile = Nothing
+                , buildResultBenchmark = Nothing
+                }
           (BuildInplaceOnly{}, BuildStatusRebuild srcdir status) ->
             rebuildPhase status (Just installedFiles) (makeSymbolicPath srcdir)
           _ -> unexpectedState
