@@ -67,10 +67,10 @@ runTest verbHandles pkg_descr lbi clbi hpcMarkupInfo flags suite = do
 
   let mbWorkDir = LBI.mbWorkDirLBI lbi
 
-  let cmd =
-        interpretSymbolicPath mbWorkDir (LBI.buildDir lbi)
-          </> stubName suite
-          </> stubName suite <.> exeExtension (LBI.hostPlatform lbi)
+  let executable = stubName suite <.> exeExtension (LBI.hostPlatform lbi)
+      cmd = case testExecutableDirectory flags of
+        Flag directory -> directory </> executable
+        NoFlag -> interpretSymbolicPath mbWorkDir (LBI.buildDir lbi) </> stubName suite </> executable
       tDir = i $ tixDir distPref way
   -- Check that the test executable exists.
   exists <- doesFileExist cmd

@@ -1227,12 +1227,14 @@ convertToLegacyPerPackageConfig PackageConfig{..} =
         , testKeepTix = packageConfigTestKeepTix
         , testWrapper = packageConfigTestWrapper
         , testFailWhenNoTestSuites = packageConfigTestFailWhenNoTestSuites
+        , testExecutableDirectory = mempty
         , testOptions = packageConfigTestTestOptions
         }
 
     benchmarkFlags =
       BenchmarkFlags
         { benchmarkCommonFlags = commonFlags
+        , benchmarkExecutableDirectory = mempty
         , benchmarkOptions = packageConfigBenchmarkOptions
         }
 

@@ -60,10 +60,10 @@ runTest verbHandles pkg_descr lbi clbi hpcMarkupInfo flags suite = do
       way = guessWay lbi
       tixDir_ = i $ tixDir distPref way
 
-  let cmd =
-        i (LBI.buildDir lbi)
-          </> testName'
-          </> testName' <.> exeExtension (LBI.hostPlatform lbi)
+  let executable = testName' <.> exeExtension (LBI.hostPlatform lbi)
+      cmd = case testExecutableDirectory flags of
+        Flag directory -> directory </> executable
+        NoFlag -> i (LBI.buildDir lbi) </> testName' </> executable
   -- Check that the test executable exists.
   exists <- doesFileExist cmd
   unless exists $

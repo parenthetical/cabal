@@ -1187,18 +1187,23 @@ filterTestFlags' :: TestFlags -> Version -> TestFlags
 filterTestFlags' flags cabalLibVersion
   -- NB: we expect the latest version to be the most common case,
   -- so test it first.
-  | cabalLibVersion >= mkVersion [3, 0, 0] = flags_latest
+  | cabalLibVersion >= mkVersion [3, 19, 0] = flags_latest
   -- The naming convention is that flags_version gives flags with
   -- all flags *introduced* in version eliminated.
   -- It is NOT the latest version of Cabal library that
   -- these flags work for; version of introduction is a more
   -- natural metric.
   | cabalLibVersion < mkVersion [3, 0, 0] = flags_3_0_0
-  | otherwise = error "the impossible just happened" -- see first guard
+  | otherwise = flags_3_19_0
   where
     flags_latest = flags
-    flags_3_0_0 =
+    flags_3_19_0 =
       flags_latest
+        { -- Cabal < 3.19 doesn't know about --test-executable-directory
+          Cabal.testExecutableDirectory = NoFlag
+        }
+    flags_3_0_0 =
+      flags_3_19_0
         { -- Cabal < 3.0 doesn't know about --test-wrapper
           Cabal.testWrapper = NoFlag
         }
@@ -1379,6 +1384,11 @@ filterBenchmarkFlags flags cabalLibVersion =
   flags
     { benchmarkCommonFlags =
         filterCommonFlags (benchmarkCommonFlags flags) cabalLibVersion
+    , -- Cabal < 3.19 doesn't know about --benchmark-executable-directory
+      Cabal.benchmarkExecutableDirectory =
+        if cabalLibVersion >= mkVersion [3, 19, 0]
+          then Cabal.benchmarkExecutableDirectory flags
+          else NoFlag
     }
 
 -- ------------------------------------------------------------

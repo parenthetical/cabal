@@ -48,6 +48,9 @@ import Distribution.Verbosity
 
 data BenchmarkFlags = BenchmarkFlags
   { benchmarkCommonFlags :: !CommonSetupFlags
+  , benchmarkExecutableDirectory :: Flag FilePath
+  -- ^ Run the benchmarks' executables from this directory, by their
+  -- names, instead of from the build directory.
   , benchmarkOptions :: [PathTemplate]
   }
   deriving (Show, Generic)
@@ -84,6 +87,7 @@ defaultBenchmarkFlags :: BenchmarkFlags
 defaultBenchmarkFlags =
   BenchmarkFlags
     { benchmarkCommonFlags = defaultCommonSetupFlags
+    , benchmarkExecutableDirectory = NoFlag
     , benchmarkOptions = []
     }
 
@@ -114,6 +118,17 @@ benchmarkOptions' showOrParseArgs =
     (\c f -> f{benchmarkCommonFlags = c})
     showOrParseArgs
     [ option
+        []
+        ["benchmark-executable-directory"]
+        "Run the benchmarks' executables from this directory instead of the build directory."
+        benchmarkExecutableDirectory
+        (\v flags -> flags{benchmarkExecutableDirectory = v})
+        ( reqArg'
+            "DIR"
+            (toFlag :: FilePath -> Flag FilePath)
+            (flagToList :: Flag FilePath -> [FilePath])
+        )
+    , option
         []
         ["benchmark-options"]
         ( "Give extra options to benchmark executables "

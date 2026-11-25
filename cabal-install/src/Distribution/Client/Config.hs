@@ -651,6 +651,7 @@ instance Semigroup SavedConfig where
           , testKeepTix = combine testKeepTix
           , testWrapper = combine testWrapper
           , testFailWhenNoTestSuites = combine testFailWhenNoTestSuites
+          , testExecutableDirectory = combine testExecutableDirectory
           , testOptions = lastNonEmpty testOptions
           }
         where
@@ -660,9 +661,11 @@ instance Semigroup SavedConfig where
       combinedSavedBenchmarkFlags =
         BenchmarkFlags
           { benchmarkCommonFlags = combinedSavedCommonFlags (benchmarkCommonFlags . savedBenchmarkFlags)
+          , benchmarkExecutableDirectory = combine benchmarkExecutableDirectory
           , benchmarkOptions = lastNonEmpty benchmarkOptions
           }
         where
+          combine = combine' savedBenchmarkFlags
           lastNonEmpty = lastNonEmpty' savedBenchmarkFlags
 
       combinedSavedReplMulti = combine' savedReplMulti id

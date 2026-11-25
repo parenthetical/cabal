@@ -93,6 +93,9 @@ data TestFlags = TestFlags
   , testKeepTix :: Flag Bool
   , testWrapper :: Flag FilePath
   , testFailWhenNoTestSuites :: Flag Bool
+  , testExecutableDirectory :: Flag FilePath
+  -- ^ Run the test suites' executables from this directory, by their
+  -- names, instead of from the build directory.
   , -- TODO: think about if/how options are passed to test exes
     testOptions :: [PathTemplate]
   }
@@ -136,6 +139,7 @@ defaultTestFlags =
     , testKeepTix = toFlag False
     , testWrapper = NoFlag
     , testFailWhenNoTestSuites = toFlag False
+    , testExecutableDirectory = NoFlag
     , testOptions = []
     }
 
@@ -240,6 +244,17 @@ testOptions' showOrParseArgs =
         testFailWhenNoTestSuites
         (\v flags -> flags{testFailWhenNoTestSuites = v})
         trueArg
+    , option
+        []
+        ["test-executable-directory"]
+        "Run the test suites' executables from this directory instead of the build directory."
+        testExecutableDirectory
+        (\v flags -> flags{testExecutableDirectory = v})
+        ( reqArg'
+            "DIR"
+            (toFlag :: FilePath -> Flag FilePath)
+            (flagToList :: Flag FilePath -> [FilePath])
+        )
     , option
         []
         ["test-options"]

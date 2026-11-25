@@ -78,7 +78,10 @@ bench args verbHandles pkg_descr lbi flags = do
                 }
         case PD.benchmarkInterface bm of
           PD.BenchmarkExeV10 _ _ -> do
-            let cmd = i $ LBI.buildDir lbiForBench </> makeRelativePathEx (name </> name <.> exeExtension (LBI.hostPlatform lbi))
+            let executable = name <.> exeExtension (LBI.hostPlatform lbi)
+                cmd = case benchmarkExecutableDirectory flags of
+                  Flag directory -> directory </> executable
+                  NoFlag -> i $ LBI.buildDir lbiForBench </> makeRelativePathEx (name </> executable)
                 options =
                   map (benchOption pkg_descr lbiForBench bm) $
                     benchmarkOptions flags
