@@ -187,6 +187,7 @@ data CabalInstallException
   | ProjectConfigParseFailure ProjectConfigParseError
   | ProjectConfigNoPackages FilePath
   | BuildBackendFailed FilePath Int
+  | BuildBackendUnreadableLine FilePath String
   deriving (Show)
 
 exceptionCodeCabalInstall :: CabalInstallException -> Int
@@ -345,6 +346,7 @@ exceptionCodeCabalInstall e = case e of
   ProjectConfigParseFailure{} -> 7167
   ProjectConfigNoPackages{} -> 7168
   BuildBackendFailed{} -> 7169
+  BuildBackendUnreadableLine{} -> 7170
 
 exceptionMessageCabalInstall :: CabalInstallException -> String
 exceptionMessageCabalInstall e = case e of
@@ -881,6 +883,8 @@ exceptionMessageCabalInstall e = case e of
     renderProjectConfigParseError pcfError
   BuildBackendFailed backend code ->
     "The build backend " ++ backend ++ " failed with exit code " ++ show code ++ "."
+  BuildBackendUnreadableLine backend line ->
+    "The build backend " ++ backend ++ " printed a line that cabal doesn't understand: " ++ line
   ProjectConfigNoPackages configPath ->
     concat
       [ "The project config '"

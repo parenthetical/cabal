@@ -13,10 +13,15 @@
 --
 -- cabal then registers the libraries and runs the tests from the links,
 -- and the commands that look for a unit's files look there.
+--
+-- The backend also provides the C libraries that units find with
+-- pkg-config, so cabal plans with the pkg-config modules that
+-- @PROGRAM pkg-config-modules@ prints, not with the host's.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , buildBackendUnitDirectory
   , readBuildBackendRegistrations
+  , readBuildBackendPkgConfigDb
   ) where
 
 import Distribution.Client.Compat.Prelude
@@ -26,11 +31,15 @@ import Distribution.Client.DistDirLayout
 import Distribution.Client.Errors
 import qualified Distribution.Client.InstallPlan as InstallPlan
 import Distribution.Client.ProjectPlanning.Types
+import Distribution.Client.RebuildMonad (Rebuild, monitorFileHashed, monitorFiles)
 
 import Distribution.InstalledPackageInfo (InstalledPackageInfo, parseInstalledPackageInfo)
 import Distribution.Package (UnitId)
-import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode)
+import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode, rawSystemStdout)
+import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
+import Distribution.Types.PkgconfigName (mkPkgconfigName)
 
+import Control.Monad.IO.Class (liftIO)
 import qualified Data.Binary as Binary
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
@@ -92,6 +101,22 @@ buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
         , null (elabReplTarget elab)
         , null (elabHaddockTargets elab)
         ]
+
+-- | The pkg-config modules that the build backend provides. The backend
+-- prints a line @module NAME@ for each module and a line @file PATH@ for
+-- each file whose change changes the modules, which cabal monitors. The
+-- solver counts each module as present, with an unknown version.
+readBuildBackendPkgConfigDb :: Verbosity -> FilePath -> Rebuild PkgConfigDb
+readBuildBackendPkgConfigDb verbosity backend = do
+  output <- liftIO $ rawSystemStdout verbosity backend ["pkg-config-modules"]
+  (moduleNames, files) <- liftIO $ partitionEithers <$> traverse parseLine (lines output)
+  monitorFiles (map monitorFileHashed files)
+  return $ PkgConfigDb $ Map.fromList [(mkPkgconfigName name, Nothing) | name <- moduleNames]
+  where
+    parseLine line = case break (== ' ') line of
+      ("module", ' ' : name) -> return (Left name)
+      ("file", ' ' : path) -> return (Right path)
+      _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
 
 -- | The package database entries of a unit that the build backend
 -- installed, from its @package.conf.d@.

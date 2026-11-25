@@ -124,6 +124,7 @@ import Distribution.Client.HashValue
 import Distribution.Client.HttpUtils
 import Distribution.Client.JobControl
 import Distribution.Client.PackageHash
+import Distribution.Client.ProjectBuilding.BuildBackend (readBuildBackendPkgConfigDb)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Import (docProjectConfigFiles)
 import Distribution.Client.ProjectConfig.Legacy
@@ -858,7 +859,10 @@ rebuildInstallPlan
                   withRepoCtx
                   (solverSettingIndexState solverSettings)
                   (solverSettingActiveRepos solverSettings)
-              pkgConfigDB <- getPkgConfigDb verbosity progdb
+              -- A build backend provides the C libraries itself.
+              pkgConfigDB <- case projectConfigBuildBackend projectConfigShared of
+                Flag backend -> Just <$> readBuildBackendPkgConfigDb verbosity backend
+                NoFlag -> getPkgConfigDb verbosity progdb
 
               -- TODO: [code cleanup] it'd be better if the Compiler contained the
               -- ConfiguredPrograms that it needs, rather than relying on the progdb
