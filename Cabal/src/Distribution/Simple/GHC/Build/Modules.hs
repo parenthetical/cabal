@@ -171,7 +171,12 @@ buildHaskellModules numJobs ghcProg mbMainFile inputModules buildTargetDir neede
           mbWorkDir
           opts
       WriteHaskellModuleCommands file ->
-        appendFile file (show (renderGhcOptions comp platform opts) ++ "\n")
+        appendFile file $
+          show
+            ( programPath ghcProg
+            , programDefaultArgs ghcProg ++ map Text.unpack (renderGhcOptions comp platform opts) ++ programOverrideArgs ghcProg
+            )
+            ++ "\n"
       UseBuiltHaskellModules -> return ()
     platform = hostPlatform lbi
 
