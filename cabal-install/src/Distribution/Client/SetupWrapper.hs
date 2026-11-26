@@ -34,6 +34,7 @@ module Distribution.Client.SetupWrapper
   , setupDependencies
   , defaultSetupScriptOptions
   , externalSetupMethod
+  , componentSetupBuildType
   ) where
 
 import Distribution.Client.Compat.Prelude
@@ -457,14 +458,7 @@ getSetup verbosity options mpkg mbLibraryMethod = do
                 (useCabalVersion options)
                 (orLaterVersion (mkVersion (cabalSpecMinimumLibraryVersion (specVersion pkg))))
           }
-      -- We retain Configure only for the main library and executable components.
-      -- For other components, we rewrite the buildType to Simple to skip the
-      -- configure step.  This is because the configure step is not supported for
-      -- other components.  Configure can only impact MainLib and Exe through
-      -- .buildinfo files.
-      buildType' = case (buildType pkg, isMainLibOrExeComponent options) of
-        (Configure, False) -> Simple
-        (bt, _) -> bt
+      buildType' = componentSetupBuildType (isMainLibOrExeComponent options) (buildType pkg)
   (version, method, options'') <-
     chooseSetupMethod verbosity options' pkg buildType' mbLibraryMethod
   return Setup
@@ -479,6 +473,16 @@ getSetup verbosity options mpkg mbLibraryMethod = do
     getPkg =
       (tryFindPackageDesc verbosity mbWorkDir >>= readGenericPackageDescription verbosity mbWorkDir . relativeSymbolicPath)
         <&> packageDescription
+
+-- | We retain Configure only for the main library and executable components.
+-- For other components, we rewrite the buildType to Simple to skip the
+-- configure step.  This is because the configure step is not supported for
+-- other components.  Configure can only impact MainLib and Exe through
+-- .buildinfo files.
+componentSetupBuildType :: Bool -> BuildType -> BuildType
+componentSetupBuildType isMainLibOrExe packageBuildType = case (packageBuildType, isMainLibOrExe) of
+  (Configure, False) -> Simple
+  (bt, _) -> bt
 
 -- | Decide if we're going to be able to do a direct internal call to the
 -- entry point in the Cabal library or if we're going to have to compile

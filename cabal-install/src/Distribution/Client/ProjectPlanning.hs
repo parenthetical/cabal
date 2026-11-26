@@ -75,6 +75,8 @@ module Distribution.Client.ProjectPlanning
 
     -- * Setup.hs CLI flags for building
   , setupHsScriptOptions
+  , elabIsMainLibOrExeComponent
+  , elabSetupBuildType
   , setupHsCommonFlags
   , setupHsConfigureFlags
   , setupHsConfigureArgs
@@ -4082,19 +4084,29 @@ setupHsScriptOptions
       , useWin32CleanHack = False -- TODO: [required eventually]
       , setupCacheLock = Just cacheLock
       , isInteractive = False
-      , isMainLibOrExeComponent = case elabPkgOrComp of
-          -- if it's a package, it's all together, so we have to assume it's
-          -- at least a library or executable.
-          ElabPackage _ -> True
-          -- if it's a component, we have to check if it's a Main Library or Executable
-          -- as opposed to SubLib, FLib, Test, Bench, or Setup component.
-          ElabComponent (ElaboratedComponent{compSolverName = CD.ComponentLib}) -> True
-          ElabComponent (ElaboratedComponent{compSolverName = CD.ComponentExe _}) -> True
-          -- everything else is not a main lib or exe component
-          ElabComponent _ -> False
+      , isMainLibOrExeComponent = elabIsMainLibOrExeComponent elab
       }
     where
       cliVersion = setupCliVersion elabSetupScriptCliVersion
+
+-- | Whether the unit is the main library or an executable of its package,
+-- the components that a Configure package's configure step can affect.
+elabIsMainLibOrExeComponent :: ElaboratedConfiguredPackage -> Bool
+elabIsMainLibOrExeComponent elab = case elabPkgOrComp elab of
+  -- if it's a package, it's all together, so we have to assume it's
+  -- at least a library or executable.
+  ElabPackage _ -> True
+  -- if it's a component, we have to check if it's a Main Library or Executable
+  -- as opposed to SubLib, FLib, Test, Bench, or Setup component.
+  ElabComponent (ElaboratedComponent{compSolverName = CD.ComponentLib}) -> True
+  ElabComponent (ElaboratedComponent{compSolverName = CD.ComponentExe _}) -> True
+  -- everything else is not a main lib or exe component
+  ElabComponent _ -> False
+
+-- | See 'componentSetupBuildType'.
+elabSetupBuildType :: ElaboratedConfiguredPackage -> PD.BuildType
+elabSetupBuildType elab =
+  componentSetupBuildType (elabIsMainLibOrExeComponent elab) (PD.buildType (elabPkgDescription elab))
 
 -- | To be used for the input for elaborateInstallPlan.
 --
