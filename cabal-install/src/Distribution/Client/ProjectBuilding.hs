@@ -673,12 +673,17 @@ rebuildTarget
                 }
           (BuildInplaceOnly{}, BuildStatusRebuild srcdir status) ->
             rebuildPhase status (Just installedFiles) (makeSymbolicPath srcdir)
+          -- A package from a repository is built inplace when it depends on
+          -- an inplace package, and its source is unpacked into the dist
+          -- directory first.
+          (BuildInplaceOnly{}, BuildStatusDownload) -> downloadPhase (Just installedFiles)
+          (BuildInplaceOnly{}, BuildStatusUnpack tarball) -> unpackTarballPhase (Just installedFiles) tarball
           _ -> unexpectedState
     | otherwise =
         -- We rely on the 'BuildStatus' to decide which phase to start from:
         case pkgBuildStatus of
-          BuildStatusDownload -> downloadPhase
-          BuildStatusUnpack tarball -> unpackTarballPhase tarball
+          BuildStatusDownload -> downloadPhase Nothing
+          BuildStatusUnpack tarball -> unpackTarballPhase Nothing tarball
           BuildStatusRebuild srcdir status -> rebuildPhase status Nothing (makeSymbolicPath srcdir)
           -- TODO: perhaps re-nest the types to make these impossible
           BuildStatusPreExisting{} -> unexpectedState
@@ -687,17 +692,17 @@ rebuildTarget
     where
       unexpectedState = error "rebuildTarget: unexpected package status"
 
-      downloadPhase :: IO BuildResult
-      downloadPhase = do
+      downloadPhase :: Maybe FilePath -> IO BuildResult
+      downloadPhase backendInstalledFiles = do
         downsrcloc <-
           annotateFailureNoLog DownloadFailed $
             waitAsyncPackageDownload verbosity downloadMap pkg
         case downsrcloc of
-          DownloadedTarball tarball -> unpackTarballPhase tarball
+          DownloadedTarball tarball -> unpackTarballPhase backendInstalledFiles tarball
       -- TODO: [nice to have] git/darcs repos etc
 
-      unpackTarballPhase :: FilePath -> IO BuildResult
-      unpackTarballPhase tarball =
+      unpackTarballPhase :: Maybe FilePath -> FilePath -> IO BuildResult
+      unpackTarballPhase backendInstalledFiles tarball =
         withTarballLocalDirectory
           verbosity
           distDirLayout
@@ -708,7 +713,7 @@ rebuildTarget
           (elabPkgDescriptionOverride pkg)
           $ case elabBuildStyle pkg of
             BuildAndInstall -> buildAndInstall
-            BuildInplaceOnly{} -> buildInplace buildStatus Nothing
+            BuildInplaceOnly{} -> buildInplace buildStatus backendInstalledFiles
               where
                 buildStatus = BuildStatusConfigure MonitorFirstRun
 
@@ -786,7 +791,8 @@ asyncDownloadPackages
   -> ElaboratedInstallPlan
   -> BuildStatusMap
   -> Set UnitId
-  -- ^ The units that a build backend built, which aren't downloaded.
+  -- ^ The units that a build backend built. Those that cabal would install
+  -- in the store aren't downloaded.
   -> (AsyncFetchMap -> IO a)
   -> IO a
 asyncDownloadPackages verbosity withRepoCtx installPlan pkgsBuildStatus unitsBuiltByBackend body
@@ -807,7 +813,7 @@ asyncDownloadPackages verbosity withRepoCtx installPlan pkgsBuildStatus unitsBui
         , let uid = installedUnitId elab
               pkgBuildStatus = Map.findWithDefault (error "asyncDownloadPackages") uid pkgsBuildStatus
         , BuildStatusDownload <- [pkgBuildStatus]
-        , not (Set.member uid unitsBuiltByBackend)
+        , isInplaceBuildStyle (elabBuildStyle elab) || not (Set.member uid unitsBuiltByBackend)
         ]
 
 -- | Check if a package needs downloading, and if so expect to find a download
