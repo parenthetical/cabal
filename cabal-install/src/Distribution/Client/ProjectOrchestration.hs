@@ -296,8 +296,7 @@ establishProjectBaseContextWithRoot verbosity cliConfig projectRoot currentComma
           { projectConfigShared =
               sharedConfigFromFiles
                 { projectConfigBuildBackend =
-                    projectConfigBuildBackend sharedConfigFromFiles
-                      <> maybe Setup.NoFlag Setup.Flag (mfilter (not . null) buildBackendFromEnvironment)
+                    maybe Setup.NoFlag Setup.Flag (mfilter (not . null) buildBackendFromEnvironment)
                 }
           }
 

@@ -216,8 +216,8 @@ data ProjectConfigShared = ProjectConfigShared
   , projectConfigIndexState :: Flag TotalIndexState
   , projectConfigStoreDir :: Flag FilePath
   , projectConfigBuildBackend :: Flag FilePath
-  -- ^ A program that builds the plan's units instead of cabal. See
-  -- "Distribution.Client.ProjectBuilding.BuildBackend".
+  -- ^ A program that builds the plan's units instead of cabal, from
+  -- CABAL_BUILD_BACKEND. See "Distribution.Client.ProjectBuilding.BuildBackend".
   , -- solver configuration
     projectConfigConstraints :: [(UserConstraint, ConstraintSource)]
   , projectConfigPreferences :: [PackageVersionConstraint]

@@ -84,7 +84,7 @@ projectConfigSharedFieldGrammar source = do
   projectConfigActiveRepos <- monoidalField "active-repositories" L.projectConfigActiveRepos
   projectConfigIndexState <- monoidalField "index-state" L.projectConfigIndexState
   projectConfigStoreDir <- optionalFieldDefAla "store-dir" (alaFlag FilePathNT) L.projectConfigStoreDir mempty
-  projectConfigBuildBackend <- optionalFieldDefAla "build-backend" (alaFlag FilePathNT) L.projectConfigBuildBackend mempty
+  let projectConfigBuildBackend = mempty -- Only CABAL_BUILD_BACKEND sets it.
   projectConfigConstraints <-
     monoidalFieldAla "constraints" (alaList' FSep ProjectConstraints) L.projectConfigConstraints
       ^^^ (fmap . fmap) (\(userConstraint, _) -> (userConstraint, ConstraintSourceProjectConfig source))
