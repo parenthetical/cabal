@@ -35,6 +35,7 @@ import Distribution.Client.ProjectBuilding.BuildBackend
   , noBuildBackendEnvironment
   , readBuildBackendRegistrations
   , readBuildBackendUnitEnvironment
+  , withBuildBackendDirectories
   )
 import Distribution.Client.ProjectBuilding.Types
 import Distribution.Client.ProjectConfig
@@ -227,7 +228,7 @@ buildAndRegisterUnpackedPackage
               backendEnvironment
               configureCommand
               Cabal.configCommonFlags
-              configureFlags
+              (fmap (withBuildBackendDirectories backendEnvironment) . configureFlags)
               configureArgs
               (InLibraryArgs $ InLibraryConfigureArgs pkgshared rpkg ipiTVar)
 

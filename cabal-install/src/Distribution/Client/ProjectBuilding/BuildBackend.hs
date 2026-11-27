@@ -18,10 +18,11 @@
 -- and the commands that look for a unit's files look there.
 --
 -- The backend also provides the C libraries that units find with
--- pkg-config, so cabal plans with the pkg-config modules that
--- @PROGRAM pkg-config-modules@ prints, not with the host's. When cabal
--- configures a unit itself, for its tests, benchmarks or repl, it does
--- so in the environment that @PROGRAM unit-environment@ prints.
+-- pkg-config or list in @extra-libraries@, so cabal plans with the
+-- pkg-config modules that @PROGRAM pkg-config-modules@ prints, not with
+-- the host's. When cabal configures a unit itself, for its tests,
+-- benchmarks or repl, it does so in the environment that
+-- @PROGRAM unit-environment@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , buildBackendUnitDirectory
@@ -31,6 +32,7 @@ module Distribution.Client.ProjectBuilding.BuildBackend
   , BuildBackendEnvironment (..)
   , noBuildBackendEnvironment
   , readBuildBackendUnitEnvironment
+  , withBuildBackendDirectories
   ) where
 
 import Distribution.Client.Compat.Prelude
@@ -49,6 +51,7 @@ import Distribution.InstalledPackageInfo (InstalledPackageInfo, parseInstalledPa
 import Distribution.Package (UnitId)
 import Distribution.Simple.Compiler (coercePackageDBStack, compilerFlavor, registrationPackageDB)
 import Distribution.Simple.Errors (CabalException (RawSystemStdout, RegisMultiplePkgNotSupported))
+import Distribution.Simple.Setup (ConfigFlags (..))
 import qualified Distribution.Simple.GHC as GHC
 import qualified Distribution.Simple.Program.HcPkg as HcPkg
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode, rawSystemStdInOut, rawSystemStdout)
@@ -177,21 +180,44 @@ writeBuildBackendPlan distDirLayout planFile plan shared =
         }
 
 -- | What a unit needs when cabal configures it itself: directories to
--- search for programs first, and environment variables.
+-- search for programs first, environment variables, and the include and
+-- lib directories of its @extra-libraries@.
 data BuildBackendEnvironment = BuildBackendEnvironment
   { buildBackendProgramDirectories :: [FilePath]
   , buildBackendVariables :: [(String, String)]
+  , buildBackendExtraIncludeDirectories :: [FilePath]
+  , buildBackendExtraLibDirectories :: [FilePath]
   }
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
-noBuildBackendEnvironment = BuildBackendEnvironment [] []
+noBuildBackendEnvironment = BuildBackendEnvironment [] [] [] []
+
+data UnitEnvironmentLine
+  = ProgramDirectory FilePath
+  | Variable (String, String)
+  | ExtraIncludeDirectory FilePath
+  | ExtraLibDirectory FilePath
+
+-- | The configure flags with the backend's include and lib directories
+-- added, which Cabal also records in a library's registration.
+withBuildBackendDirectories :: BuildBackendEnvironment -> ConfigFlags -> ConfigFlags
+withBuildBackendDirectories environment flags =
+  flags
+    { configExtraIncludeDirs =
+        configExtraIncludeDirs flags ++ map makeSymbolicPath (buildBackendExtraIncludeDirectories environment)
+    , configExtraLibDirs =
+        configExtraLibDirs flags ++ map makeSymbolicPath (buildBackendExtraLibDirectories environment)
+    }
 
 -- | The environment in which cabal configures a unit that the backend
 -- provides the C libraries for. cabal runs
 -- @PROGRAM unit-environment PLAN_FILE UNIT_ID DIRECTORY@, which prints a
--- line @path DIRECTORY@ for each directory to search for programs and a
--- line @env NAME=VALUE@ for each variable. What they refer to has to stay
--- as long as @DIRECTORY@ does.
+-- line @path DIRECTORY@ for each directory to search for programs, a
+-- line @env NAME=VALUE@ for each variable, and a line
+-- @extra-include-dir DIRECTORY@ or @extra-lib-dir DIRECTORY@ for each
+-- directory that configure gets with @--extra-include-dirs@ or
+-- @--extra-lib-dirs@. What they refer to has to stay as long as
+-- @DIRECTORY@ does.
 readBuildBackendUnitEnvironment
   :: Verbosity
   -> DistDirLayout
@@ -219,16 +245,20 @@ readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unit
   entries <- traverse parseLine (lines output)
   return
     BuildBackendEnvironment
-      { buildBackendProgramDirectories = [directory | Left directory <- entries]
-      , buildBackendVariables = [variable | Right variable <- entries]
+      { buildBackendProgramDirectories = [directory | ProgramDirectory directory <- entries]
+      , buildBackendVariables = [variable | Variable variable <- entries]
+      , buildBackendExtraIncludeDirectories = [directory | ExtraIncludeDirectory directory <- entries]
+      , buildBackendExtraLibDirectories = [directory | ExtraLibDirectory directory <- entries]
       }
   where
     planFile = distTempDirectory distDirLayout </> "build-backend-plan-" ++ prettyShow unitId
     environmentDirectory = distBuildBackendUnitEnvironmentsDirectory distDirLayout </> prettyShow unitId
     parseLine line = case break (== ' ') line of
-      ("path", ' ' : directory) -> return (Left directory)
+      ("path", ' ' : directory) -> return (ProgramDirectory directory)
       ("env", ' ' : assignment)
-        | (name, '=' : value) <- break (== '=') assignment -> return (Right (name, value))
+        | (name, '=' : value) <- break (== '=') assignment -> return (Variable (name, value))
+      ("extra-include-dir", ' ' : directory) -> return (ExtraIncludeDirectory directory)
+      ("extra-lib-dir", ' ' : directory) -> return (ExtraLibDirectory directory)
       _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
 
 -- | Register the libraries that the build backend installed in the store,
