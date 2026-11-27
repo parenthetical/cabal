@@ -27,7 +27,8 @@ import Distribution.Simple.Compiler
 import Distribution.Simple.Errors
 import Distribution.Simple.GHC.Build.Modules
 import Distribution.Simple.GHC.Build.Utils
-  ( exeTargetName
+  ( exeMainModuleName
+  , exeTargetName
   , flibBuildName
   , flibTargetName
   , objectFilePath
@@ -226,7 +227,7 @@ linkOrLoadComponent
               info verbosity "Linking..."
               let linkExeLike name = do
                     rpaths <- get_rpaths (Set.singleton wantedExeWay)
-                    linkExecutable (buildingWhatHaskellModules what) (linkerOpts rpaths) (wantedExeWay, buildOpts) targetDir name runGhcProg lbi
+                    linkExecutable (buildingWhatHaskellModules what) (exeMainModuleName bi) (linkerOpts rpaths) (wantedExeWay, buildOpts) targetDir name runGhcProg lbi
               case component of
                 CLib lib -> do
                   let libWays = wantedLibWays isIndef
@@ -448,6 +449,8 @@ linkLibrary buildTargetDir cleanedExtraLibDirs verbosity runGhcProg lib lbi clbi
 -- executable, test, or benchmark component.
 linkExecutable
   :: HaskellModulesAction
+  -> ModuleName.ModuleName
+  -- ^ The module of the main-is file
   -> GhcOptions
   -- ^ The linker-specific GHC options
   -> (BuildWay, BuildWay -> GhcOptions)
@@ -462,7 +465,7 @@ linkExecutable
   -- ^ Run the configured GHC program
   -> LocalBuildInfo
   -> IO ()
-linkExecutable haskellModules linkerOpts (way, buildOpts) targetDir targetName runGhcProg lbi = do
+linkExecutable haskellModules mainModuleName linkerOpts (way, buildOpts) targetDir targetName runGhcProg lbi = do
   let compileOpts = buildOpts way
       -- Linking normally names the modules, and ghc --make then checks
       -- each of them against its source. Modules that were built
@@ -477,8 +480,9 @@ linkExecutable haskellModules linkerOpts (way, buildOpts) targetDir targetName r
                   [ objectFile (ModuleName.toFilePath inputModule)
                   | inputModule <- fromNubListR (ghcOptInputModules compileOpts)
                   ]
-                    -- The module of a main-is file is Main.
-                    ++ [objectFile "Main" | _ <- fromNubListR (ghcOptInputFiles compileOpts)]
+                    -- The module of a main-is file is Main unless -main-is
+                    -- names another.
+                    ++ [objectFile (ModuleName.toFilePath mainModuleName) | _ <- fromNubListR (ghcOptInputFiles compileOpts)]
             }
           where
             objectSuffix = Text.unpack (fromFlagOrDefault (Text.pack "o") (ghcOptObjSuffix compileOpts))
