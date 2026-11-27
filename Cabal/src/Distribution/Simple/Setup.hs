@@ -134,6 +134,9 @@ module Distribution.Simple.Setup
   , BuildingWhat (..)
   , HaskellModulesAction (..)
   , buildingWhatHaskellModules
+  , ExtraSourcesAction (..)
+  , buildingWhatExtraSources
+  , ExtraSourceCommand (..)
   , buildingWhatCommonFlags
   , buildingWhatVerbosity
   , buildingWhatWorkingDir
@@ -201,6 +204,34 @@ buildingWhatHaskellModules = \case
     | Flag file <- buildHaskellModuleCommandsFile flags -> WriteHaskellModuleCommands file
     | fromFlagOrDefault False (buildHaskellModulesBuilt flags) -> UseBuiltHaskellModules
   _ -> CompileHaskellModules
+
+-- | What a build does about the extra sources of a component: its C,
+-- C++, assembly, C-- and JavaScript sources.
+data ExtraSourcesAction
+  = CompileExtraSources
+  | -- | See 'buildExtraSourceCommandsFile'.
+    WriteExtraSourceCommands FilePath
+  | -- | See 'buildExtraSourcesBuilt'.
+    UseBuiltExtraSources
+  deriving (Eq, Show)
+
+buildingWhatExtraSources :: BuildingWhat -> ExtraSourcesAction
+buildingWhatExtraSources = \case
+  BuildNormal flags
+    | Flag file <- buildExtraSourceCommandsFile flags -> WriteExtraSourceCommands file
+    | fromFlagOrDefault False (buildExtraSourcesBuilt flags) -> UseBuiltExtraSources
+  _ -> CompileExtraSources
+
+-- | The compiler call for one extra source in one way, as
+-- 'WriteExtraSourceCommands' writes it. The paths are relative to the
+-- package directory unless the package names them absolute.
+data ExtraSourceCommand = ExtraSourceCommand
+  { extraSourceFile :: FilePath
+  , extraSourceObjectFile :: FilePath
+  , extraSourceCompiler :: FilePath
+  , extraSourceCompilerArguments :: [String]
+  }
+  deriving (Eq, Read, Show)
 
 buildingWhatCommonFlags :: BuildingWhat -> CommonSetupFlags
 buildingWhatCommonFlags = \case

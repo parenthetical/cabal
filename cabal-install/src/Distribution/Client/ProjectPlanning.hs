@@ -4334,6 +4334,8 @@ setupHsBuildFlags par_strat elab _ common =
           else mempty
     , buildHaskellModuleCommandsFile = mempty
     , buildHaskellModulesBuilt = mempty
+    , buildExtraSourceCommandsFile = mempty
+    , buildExtraSourcesBuilt = mempty
     }
 
 setupHsBuildArgs :: ElaboratedConfiguredPackage -> [String]

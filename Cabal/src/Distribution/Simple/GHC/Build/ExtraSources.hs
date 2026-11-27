@@ -7,6 +7,7 @@ module Distribution.Simple.GHC.Build.ExtraSources where
 
 import Control.Monad
 import Data.Foldable
+import qualified Data.Text as Text
 import Distribution.Simple.Flag
 import qualified Distribution.Simple.GHC.Internal as Internal
 import Distribution.Simple.Program
@@ -22,6 +23,7 @@ import Distribution.Simple.Build.Inputs
 import Distribution.Simple.BuildWay
 import Distribution.Simple.GHC.Build.Utils
 import Distribution.Simple.LocalBuildInfo
+import Distribution.Simple.Setup (ExtraSourceCommand (..), ExtraSourcesAction (..), buildingWhatExtraSources)
 import Distribution.Simple.Setup.Common (commonSetupTempFileOptions)
 import Distribution.System (Arch (JavaScript), Platform (..))
 import Distribution.Types.ComponentLocalBuildInfo
@@ -233,9 +235,29 @@ buildExtraSources
             odir = fromFlag (ghcOptObjDir vanillaSrcOpts)
 
             compileIfNeeded :: GhcOptions -> IO ()
-            compileIfNeeded opts = do
-              needsRecomp <- checkNeedsRecompilation mbWorkDir sourceFile opts
-              when needsRecomp $ runGhcProg opts
+            compileIfNeeded opts = case buildingWhatExtraSources buildingWhat of
+              CompileExtraSources -> do
+                needsRecomp <- checkNeedsRecompilation mbWorkDir sourceFile opts
+                when needsRecomp $ runGhcProg opts
+              WriteExtraSourceCommands file ->
+                appendFile file $
+                  show
+                    ExtraSourceCommand
+                      { extraSourceFile = getSymbolicPath sourceFile
+                      , extraSourceObjectFile =
+                          getSymbolicPath $
+                            objectFilePath
+                              (fromFlag (ghcOptObjDir opts))
+                              (Text.unpack (fromFlagOrDefault "o" (ghcOptObjSuffix opts)))
+                              sourceFile
+                      , extraSourceCompiler = programPath ghcProg
+                      , extraSourceCompilerArguments =
+                          programDefaultArgs ghcProg
+                            ++ map Text.unpack (renderGhcOptions comp platform opts)
+                            ++ programOverrideArgs ghcProg
+                      }
+                    ++ "\n"
+              UseBuiltExtraSources -> return ()
 
         createDirectoryIfMissingVerbose verbosity True (i odir)
         case targetComponent targetInfo of

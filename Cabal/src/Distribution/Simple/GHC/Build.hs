@@ -10,7 +10,7 @@ import qualified Distribution.Compat.Graph as Graph
 import Distribution.PackageDescription as PD hiding (buildInfo)
 import Distribution.Simple.Build.Inputs
 import Distribution.Simple.Flag (Flag)
-import Distribution.Simple.Setup (HaskellModulesAction (..), buildingWhatHaskellModules)
+import Distribution.Simple.Setup (ExtraSourcesAction (..), HaskellModulesAction (..), buildingWhatExtraSources, buildingWhatHaskellModules)
 import Distribution.Simple.GHC.Build.ExtraSources
 import Distribution.Simple.GHC.Build.Link
 import Distribution.Simple.GHC.Build.Modules
@@ -177,12 +177,18 @@ build numJobs verbHandles pkg_descr pbci = do
                 (Nothing, Just mainFile)
           Nothing -> (Nothing, Nothing)
   buildOpts <- buildHaskellModules numJobs ghcProg hsMainFile inputModules buildTargetDir finalModBuildWays verbHandles pbci
-  case buildingWhatHaskellModules (buildingWhat pbci) of
-    -- The commands are written for someone else to run, so there is
-    -- nothing to link yet.
-    WriteHaskellModuleCommands{} -> return ()
+  let buildComponentExtraSources = buildAllExtraSources nonHsMainFile ghcProg buildTargetDir wantedWays verbHandles pbci
+  case (buildingWhatHaskellModules (buildingWhat pbci), buildingWhatExtraSources (buildingWhat pbci)) of
+    -- C sources can include the stub headers that compiling the modules
+    -- writes, so they aren't compiled before someone runs the modules'
+    -- written commands.
+    (WriteHaskellModuleCommands{}, CompileExtraSources) -> return ()
+    -- Written commands are for someone else to run, so there is nothing
+    -- to link yet.
+    (WriteHaskellModuleCommands{}, _) -> void buildComponentExtraSources
+    (_, WriteExtraSourceCommands{}) -> void buildComponentExtraSources
     _ -> do
-      extraSources <- buildAllExtraSources nonHsMainFile ghcProg buildTargetDir wantedWays verbHandles pbci
+      extraSources <- buildComponentExtraSources
       linkOrLoadComponent
         ghcProg
         (verbosityHandles verbosity)

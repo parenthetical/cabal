@@ -63,6 +63,12 @@ data BuildFlags = BuildFlags
   , buildHaskellModulesBuilt :: Flag Bool
   -- ^ Don't compile the Haskell modules; link the components from the
   -- objects already in the build directory.
+  , buildExtraSourceCommandsFile :: Flag FilePath
+  -- ^ Write the compiler calls for the extra sources to this file, the
+  -- 'show' of one @ExtraSourceCommand@ per line, and stop before linking.
+  , buildExtraSourcesBuilt :: Flag Bool
+  -- ^ Don't compile the extra sources; link the components with their
+  -- objects already in the build directory.
   }
   deriving (Read, Show, Generic)
   deriving (Semigroup, Monoid) via Generically BuildFlags
@@ -104,6 +110,8 @@ defaultBuildFlags =
     , buildUseSemaphore = NoFlag
     , buildHaskellModuleCommandsFile = NoFlag
     , buildHaskellModulesBuilt = NoFlag
+    , buildExtraSourceCommandsFile = NoFlag
+    , buildExtraSourcesBuilt = NoFlag
     }
 
 buildCommand :: ProgramDb -> CommandUI BuildFlags
@@ -182,6 +190,24 @@ buildOptions progDb showOrParseArgs =
         )
         buildHaskellModulesBuilt
         (\v flags -> flags{buildHaskellModulesBuilt = v})
+        trueArg
+    , option
+        []
+        ["write-extra-source-commands"]
+        ( "Write the compiler calls for the C, C++ and other extra sources to "
+            ++ "this file instead of making the calls, and stop before linking"
+        )
+        buildExtraSourceCommandsFile
+        (\v flags -> flags{buildExtraSourceCommandsFile = v})
+        (reqArg' "FILE" Flag flagToList)
+    , option
+        []
+        ["extra-sources-are-built"]
+        ( "Don't compile the C, C++ and other extra sources, and link the "
+            ++ "components with their objects that are in the build directory"
+        )
+        buildExtraSourcesBuilt
+        (\v flags -> flags{buildExtraSourcesBuilt = v})
         trueArg
     ]
     ++ programDbPaths
