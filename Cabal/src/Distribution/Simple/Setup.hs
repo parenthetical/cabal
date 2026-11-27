@@ -137,6 +137,7 @@ module Distribution.Simple.Setup
   , ExtraSourcesAction (..)
   , buildingWhatExtraSources
   , ExtraSourceCommand (..)
+  , HaskellModuleCommand (..)
   , buildingWhatCommonFlags
   , buildingWhatVerbosity
   , buildingWhatWorkingDir
@@ -230,6 +231,18 @@ data ExtraSourceCommand = ExtraSourceCommand
   , extraSourceObjectFile :: FilePath
   , extraSourceCompiler :: FilePath
   , extraSourceCompilerArguments :: [String]
+  }
+  deriving (Eq, Read, Show)
+
+-- | A compiler call for a component's Haskell modules, as
+-- 'WriteHaskellModuleCommands' writes it. The modules and files that the
+-- call compiles are apart from its other arguments, so that a caller can
+-- compile them one at a time.
+data HaskellModuleCommand = HaskellModuleCommand
+  { haskellModuleCompiler :: FilePath
+  , haskellModuleCompilerArguments :: [String]
+  , haskellModuleInputModules :: [String]
+  , haskellModuleInputFiles :: [FilePath]
   }
   deriving (Eq, Read, Show)
 

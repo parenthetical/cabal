@@ -30,7 +30,7 @@ import qualified Distribution.Simple.Hpc as Hpc
 import Distribution.Simple.LocalBuildInfo
 import Distribution.Simple.Program.GHC
 import Distribution.Simple.Program.Types
-import Distribution.Simple.Setup (HaskellModulesAction (..), buildingWhatHaskellModules)
+import Distribution.Simple.Setup (HaskellModuleCommand (..), HaskellModulesAction (..), buildingWhatHaskellModules)
 import Distribution.Simple.Setup.Common
 import Distribution.Simple.Utils
 import Distribution.Types.Benchmark
@@ -173,9 +173,15 @@ buildHaskellModules numJobs ghcProg mbMainFile inputModules buildTargetDir neede
       WriteHaskellModuleCommands file ->
         appendFile file $
           show
-            ( programPath ghcProg
-            , programDefaultArgs ghcProg ++ map Text.unpack (renderGhcOptions comp platform opts) ++ programOverrideArgs ghcProg
-            )
+            HaskellModuleCommand
+              { haskellModuleCompiler = programPath ghcProg
+              , haskellModuleCompilerArguments =
+                  programDefaultArgs ghcProg
+                    ++ map Text.unpack (renderGhcOptions comp platform opts{ghcOptInputFiles = mempty, ghcOptInputModules = mempty})
+                    ++ programOverrideArgs ghcProg
+              , haskellModuleInputModules = map prettyShow (fromNubListR (ghcOptInputModules opts))
+              , haskellModuleInputFiles = map interpretSymbolicPathCWD (fromNubListR (ghcOptInputFiles opts))
+              }
             ++ "\n"
       UseBuiltHaskellModules -> return ()
     platform = hostPlatform lbi

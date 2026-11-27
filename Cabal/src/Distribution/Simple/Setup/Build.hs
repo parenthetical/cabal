@@ -57,9 +57,8 @@ data BuildFlags = BuildFlags
   , buildUseSemaphore :: Flag String
   , buildHaskellModuleCommandsFile :: Flag FilePath
   -- ^ Write the compiler calls for the Haskell modules of the components to
-  -- this file instead of making them, one call per line as the 'show' of a
-  -- pair of the compiler's path and its arguments. The build then stops
-  -- before linking.
+  -- this file instead of making them, the 'show' of one
+  -- @HaskellModuleCommand@ per line. The build then stops before linking.
   , buildHaskellModulesBuilt :: Flag Bool
   -- ^ Don't compile the Haskell modules; link the components from the
   -- objects already in the build directory.
