@@ -168,6 +168,10 @@ runConfigureScript verbHandles cfg flags programDb hp = do
                )
              ]
   let extraPath = fromNubList $ configProgramPathExtra cfg
+  -- The script runs in the build directory, so relative directories are
+  -- made absolute first.
+  extraIncludeDirectories <- traverse (makeAbsolute . interpretSymbolicPath mbWorkDir) (configExtraIncludeDirs cfg)
+  extraLibDirectories <- traverse (makeAbsolute . interpretSymbolicPath mbWorkDir) (configExtraLibDirs cfg)
   let mkFlagsEnv fs var = maybe (unwords fs) (++ (" " ++ unwords fs)) (lookup var env)
       spSep = [FilePath.searchPathSeparator]
       pathEnv =
@@ -175,9 +179,13 @@ runConfigureScript verbHandles cfg flags programDb hp = do
           (intercalate spSep extraPath)
           ((intercalate spSep extraPath ++ spSep) ++)
           $ lookup "PATH" env
+      extraIncludeFlags = map ("-I" ++) extraIncludeDirectories
+      extraLibFlags = map ("-L" ++) extraLibDirectories
       overEnv =
         ("CFLAGS", Just (mkFlagsEnv ccFlags "CFLAGS"))
           : [("CXXFLAGS", Just (mkFlagsEnv cxxFlags "CXXFLAGS")) | Just cxxFlags <- [mcxxFlags]]
+          ++ [("CPPFLAGS", Just (mkFlagsEnv extraIncludeFlags "CPPFLAGS")) | not (null extraIncludeFlags)]
+          ++ [("LDFLAGS", Just (mkFlagsEnv extraLibFlags "LDFLAGS")) | not (null extraLibFlags)]
           ++ [("PATH", Just pathEnv) | not (null extraPath)]
           ++ cabalFlagEnv
       maybeHostFlag = ["--host=" ++ show (pretty hp) | hp /= buildPlatform]
