@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 -- |
 -- Module      :  Distribution.Simple.Setup
@@ -137,7 +138,8 @@ module Distribution.Simple.Setup
   , ExtraSourcesAction (..)
   , buildingWhatExtraSources
   , ExtraSourceCommand (..)
-  , HaskellModuleCommand (..)
+  , appendCommandToFile
+  , readCommandsFile
   , buildingWhatCommonFlags
   , buildingWhatVerbosity
   , buildingWhatWorkingDir
@@ -171,9 +173,14 @@ import Distribution.Simple.Setup.Register
 import Distribution.Simple.Setup.Repl
 import Distribution.Simple.Setup.SDist
 import Distribution.Simple.Setup.Test
+import Distribution.Simple.Program.GHC (GhcCall)
 import Distribution.Utils.Path
+import Distribution.Utils.Structured (Tag (..), structuredEncode)
 
 import Distribution.Verbosity (VerbosityFlags)
+
+import qualified Distribution.Compat.Binary as Binary
+import qualified Data.ByteString.Lazy as LBS
 
 -- | What kind of build phase are we doing/hooking into?
 --
@@ -229,22 +236,27 @@ buildingWhatExtraSources = \case
 data ExtraSourceCommand = ExtraSourceCommand
   { extraSourceFile :: FilePath
   , extraSourceObjectFile :: FilePath
-  , extraSourceCompiler :: FilePath
-  , extraSourceCompilerArguments :: [String]
+  , extraSourceCall :: GhcCall
   }
-  deriving (Eq, Read, Show)
+  deriving (Show, Generic)
 
--- | A compiler call for a component's Haskell modules, as
--- 'WriteHaskellModuleCommands' writes it. The modules and files that the
--- call compiles are apart from its other arguments, so that a caller can
--- compile them one at a time.
-data HaskellModuleCommand = HaskellModuleCommand
-  { haskellModuleCompiler :: FilePath
-  , haskellModuleCompilerArguments :: [String]
-  , haskellModuleInputModules :: [String]
-  , haskellModuleInputFiles :: [FilePath]
-  }
-  deriving (Eq, Read, Show)
+instance Binary ExtraSourceCommand
+instance Structured ExtraSourceCommand
+
+-- | Append a command to a file of commands, as 'WriteHaskellModuleCommands'
+-- and 'WriteExtraSourceCommands' do.
+appendCommandToFile :: (Binary a, Structured a) => FilePath -> a -> IO ()
+appendCommandToFile file = LBS.appendFile file . structuredEncode
+
+-- | The commands that 'appendCommandToFile' wrote to a file, in order.
+readCommandsFile :: forall a. (Binary a, Structured a) => FilePath -> IO (Either String [a])
+readCommandsFile file = decodeCommands <$> LBS.readFile file
+  where
+    decodeCommands bytes
+      | LBS.null bytes = Right []
+      | otherwise = case Binary.decodeOrFail bytes of
+          Left (_, _, message) -> Left (file ++ ": " ++ message)
+          Right (rest, _, (Tag :: Tag a, command)) -> (command :) <$> decodeCommands rest
 
 buildingWhatCommonFlags :: BuildingWhat -> CommonSetupFlags
 buildingWhatCommonFlags = \case

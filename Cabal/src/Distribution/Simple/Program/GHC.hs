@@ -12,6 +12,8 @@ module Distribution.Simple.Program.GHC
   , GhcDynLinkMode (..)
   , GhcObjectMode (..)
   , GhcProfAuto (..)
+  , GhcCall (..)
+  , ghcCallArguments
   , GhcFeature (..)
   , ghcFeatureFlag
   , detectGhcFeatures
@@ -690,6 +692,26 @@ data GhcProfAuto
 
 instance Binary GhcProfAuto
 instance Structured GhcProfAuto
+
+-- | A @ghc@ call as 'runGHC' makes it, as a record that can be written to
+-- a file, changed and rendered again.
+data GhcCall = GhcCall
+  { ghcCallProgram :: ConfiguredProgram
+  , ghcCallCompiler :: Compiler
+  , ghcCallPlatform :: Platform
+  , ghcCallOptions :: GhcOptions
+  }
+  deriving (Show, Generic)
+
+instance Binary GhcCall
+instance Structured GhcCall
+
+-- | The arguments that 'runGHC' passes to the program for the call.
+ghcCallArguments :: GhcCall -> [String]
+ghcCallArguments call =
+  programDefaultArgs (ghcCallProgram call)
+    ++ map Text.unpack (renderGhcOptions (ghcCallCompiler call) (ghcCallPlatform call) (ghcCallOptions call))
+    ++ programOverrideArgs (ghcCallProgram call)
 
 runGHC
   :: Verbosity

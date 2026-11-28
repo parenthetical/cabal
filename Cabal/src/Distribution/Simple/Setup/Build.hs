@@ -57,14 +57,15 @@ data BuildFlags = BuildFlags
   , buildUseSemaphore :: Flag String
   , buildHaskellModuleCommandsFile :: Flag FilePath
   -- ^ Write the compiler calls for the Haskell modules of the components to
-  -- this file instead of making them, the 'show' of one
-  -- @HaskellModuleCommand@ per line. The build then stops before linking.
+  -- this file instead of making them, a @GhcCall@ each, as
+  -- @appendCommandToFile@ writes them. The build then stops before linking.
   , buildHaskellModulesBuilt :: Flag Bool
   -- ^ Don't compile the Haskell modules; link the components from the
   -- objects already in the build directory.
   , buildExtraSourceCommandsFile :: Flag FilePath
-  -- ^ Write the compiler calls for the extra sources to this file, the
-  -- 'show' of one @ExtraSourceCommand@ per line, and stop before linking.
+  -- ^ Write the compiler calls for the extra sources to this file, an
+  -- @ExtraSourceCommand@ each, as @appendCommandToFile@ writes them, and
+  -- stop before linking.
   , buildExtraSourcesBuilt :: Flag Bool
   -- ^ Don't compile the extra sources; link the components with their
   -- objects already in the build directory.
