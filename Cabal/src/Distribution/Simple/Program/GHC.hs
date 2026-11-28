@@ -14,16 +14,19 @@ module Distribution.Simple.Program.GHC
   , GhcProfAuto (..)
   , GhcCall (..)
   , ghcCallArguments
+  , ghcCallArgumentsWith
   , GhcFeature (..)
   , ghcFeatureFlag
   , detectGhcFeatures
   , ghcSupports
   , ghcInvocation
   , renderGhcOptions
+  , renderGhcOptionsWith
   , runGHC
   , runGHCWithResponseFile
   , runReplProgram
   , packageDbArgsDb
+  , packageDbArgsDbWith
   , normaliseGhcArgs
   ) where
 
@@ -708,10 +711,15 @@ instance Structured GhcCall
 
 -- | The arguments that 'runGHC' passes to the program for the call.
 ghcCallArguments :: GhcCall -> [String]
-ghcCallArguments call =
-  programDefaultArgs (ghcCallProgram call)
-    ++ map Text.unpack (renderGhcOptions (ghcCallCompiler call) (ghcCallPlatform call) (ghcCallOptions call))
-    ++ programOverrideArgs (ghcCallProgram call)
+ghcCallArguments = map Text.unpack . ghcCallArgumentsWith id Text.pack
+
+-- | 'ghcCallArguments' as any type of string, with the options rendered by
+-- 'renderGhcOptionsWith'.
+ghcCallArgumentsWith :: (IsString s, Semigroup s) => (Text -> s) -> (FilePath -> s) -> GhcCall -> [s]
+ghcCallArgumentsWith text path call =
+  map fromString (programDefaultArgs (ghcCallProgram call))
+    ++ renderGhcOptionsWith text path (ghcCallCompiler call) (ghcCallPlatform call) (ghcCallOptions call)
+    ++ map fromString (programOverrideArgs (ghcCallProgram call))
 
 runGHC
   :: Verbosity
@@ -815,7 +823,19 @@ ghcInvocation verbosity ghcProg comp platform mbWorkDir opts = do
 -- working directory, as this improves error messages.
 
 renderGhcOptions :: Compiler -> Platform -> GhcOptions -> [Text]
-renderGhcOptions comp _platform@(Platform _arch os) opts
+renderGhcOptions = renderGhcOptionsWith id Text.pack
+
+-- | 'renderGhcOptions' as any type of string. @text@ converts the options'
+-- text and @path@ their paths, so a caller can attach information to each path.
+renderGhcOptionsWith
+  :: (IsString s, Semigroup s)
+  => (Text -> s)
+  -> (FilePath -> s)
+  -> Compiler
+  -> Platform
+  -> GhcOptions
+  -> [s]
+renderGhcOptionsWith text path comp _platform@(Platform _arch os) opts
   | compilerFlavor comp /= GHC =
       error $
         "Distribution.Simple.Program.GHC.renderGhcOptions: "
@@ -833,13 +853,13 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
         , --     Just GhcModeDepAnalysis -> ["-M"]
           --     Just GhcModeEvaluate    -> ["-e", expr]
 
-          ghcOptExtraDefault opts
+          map text (ghcOptExtraDefault opts)
         , ["-no-link" | flagBool ghcOptNoLink]
         , ["-flink-rts" | flagBool ghcOptLinkRts]
         , ---------------
           -- Misc flags
 
-          maybe [] verbosityOpts (flagToMaybe (ghcOptVerbosity opts))
+          maybe [] (map text . verbosityOpts) (flagToMaybe (ghcOptVerbosity opts))
         , ["-fbuilding-cabal-package" | flagBool ghcOptCabal]
         , ----------------
           -- Compilation
@@ -849,7 +869,7 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
             Just GhcNoOptimisation -> ["-O0"]
             Just GhcNormalOptimisation -> ["-O"]
             Just GhcMaximumOptimisation -> ["-O2"]
-            Just (GhcSpecialOptimisation s) -> ["-O" <> Text.pack s] -- eg -Odph
+            Just (GhcSpecialOptimisation s) -> ["-O" <> fromString s] -- eg -Odph
         , case flagToMaybe (ghcOptDebugInfo opts) of
             Nothing -> []
             Just NoDebugInfo -> []
@@ -875,13 +895,13 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
             _ -> ["-split-objs" | flagBool ghcOptSplitObjs]
         , case flagToMaybe (ghcOptHPCDir opts) of
             Nothing -> []
-            Just hpcdir -> ["-fhpc", "-hpcdir", Text.pack (u hpcdir)]
+            Just hpcdir -> ["-fhpc", "-hpcdir", path (u hpcdir)]
         , if parmakeSupported comp
             then case ghcOptNumJobs opts of
               NoFlag -> []
               Flag Serial -> []
-              Flag (UseSem name) -> ["-jsem " <> Text.pack name | jsemSupported comp]
-              Flag (NumJobs n) -> ["-j" <> Text.pack (maybe "" show n)]
+              Flag (UseSem name) -> ["-jsem " <> fromString name | jsemSupported comp]
+              Flag (NumJobs n) -> ["-j" <> fromString (maybe "" show n)]
             else []
         , --------------------
           -- Creating libraries
@@ -900,76 +920,76 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
             Just GhcByteCode -> ["-fbyte-code", "-fwrite-interface", "-fwrite-byte-code"]
             Just GhcByteCodeAndObjectCode -> ["-fbyte-code-and-object-code"]
         , ["-fPIC" | flagBool ghcOptFPic]
-        , concat [["-dylib-install-name", libname] | libname <- flag ghcOptDylibName]
+        , concat [["-dylib-install-name", text libname] | libname <- flag ghcOptDylibName]
         , ------------------------
           -- Redirecting outputs
 
-          concat [["-osuf", suf] | suf <- flag ghcOptObjSuffix]
-        , concat [["-hisuf", suf] | suf <- flag ghcOptHiSuffix]
-        , concat [["-dynosuf", suf] | suf <- flag ghcOptDynObjSuffix]
-        , concat [["-dynhisuf", suf] | suf <- flag ghcOptDynHiSuffix]
-        , concat [["-outputdir", Text.pack (u dir)] | dir <- flag ghcOptOutputDir]
-        , concat [["-odir", Text.pack (u dir)] | dir <- flag ghcOptObjDir]
-        , concat [["-hidir", Text.pack (u dir)] | dir <- flag ghcOptHiDir]
-        , concat [["-hiedir", Text.pack (u dir)] | dir <- flag ghcOptHieDir]
-        , concat [["-gbcdir", Text.pack (u dir)] | bytecodeArtifactsSupported comp, dir <- flag ghcOptBytecodeDir]
-        , concat [["-stubdir", Text.pack (u dir)] | dir <- flag ghcOptStubDir]
+          concat [["-osuf", text suf] | suf <- flag ghcOptObjSuffix]
+        , concat [["-hisuf", text suf] | suf <- flag ghcOptHiSuffix]
+        , concat [["-dynosuf", text suf] | suf <- flag ghcOptDynObjSuffix]
+        , concat [["-dynhisuf", text suf] | suf <- flag ghcOptDynHiSuffix]
+        , concat [["-outputdir", path (u dir)] | dir <- flag ghcOptOutputDir]
+        , concat [["-odir", path (u dir)] | dir <- flag ghcOptObjDir]
+        , concat [["-hidir", path (u dir)] | dir <- flag ghcOptHiDir]
+        , concat [["-hiedir", path (u dir)] | dir <- flag ghcOptHieDir]
+        , concat [["-gbcdir", path (u dir)] | bytecodeArtifactsSupported comp, dir <- flag ghcOptBytecodeDir]
+        , concat [["-stubdir", path (u dir)] | dir <- flag ghcOptStubDir]
         , -----------------------
           -- Source search path
 
           ["-i" | flagBool ghcOptSourcePathClear]
-        , ["-i" <> Text.pack (u dir) | dir <- flags ghcOptSourcePath]
+        , ["-i" <> path (u dir) | dir <- flags ghcOptSourcePath]
         , --------------------
 
           --------------------
           -- CPP, C, and C++ stuff
 
-          ["-I" <> Text.pack (u dir) | dir <- flags ghcOptCppIncludePath]
-        , ["-optP" <> opt | opt <- ghcOptCppOptions opts]
+          ["-I" <> path (u dir) | dir <- flags ghcOptCppIncludePath]
+        , ["-optP" <> text opt | opt <- ghcOptCppOptions opts]
         , -- The JavaScript preprocessor flag (-optJSP) only exists since GHC
           -- 9.10.2; passing it to an older GHC is an error.
           let jsppSupported = case compilerCompatVersion GHC comp of
                 Just v -> v >= mkVersion [9, 10, 2]
                 Nothing -> False
-           in ["-optJSP" <> opt | jsppSupported, opt <- ghcOptJSppOptions opts]
+           in ["-optJSP" <> text opt | jsppSupported, opt <- ghcOptJSppOptions opts]
         , concat
-            [ ["-optP-include", "-optP" <> Text.pack (u inc)]
+            [ ["-optP-include", "-optP" <> path (u inc)]
             | inc <- flags ghcOptCppIncludes
             ]
-        , ["-optc" <> opt | opt <- ghcOptCcOptions opts]
+        , ["-optc" <> text opt | opt <- ghcOptCcOptions opts]
         , -- C++ compiler options: GHC >= 8.10 requires -optcxx, older requires -optc
           -- https://gitlab.haskell.org/ghc/ghc/-/issues/16477
           let cxxflag = case compilerCompatVersion GHC comp of
                 Just v | v >= mkVersion [8, 10] -> "-optcxx"
                 _ -> "-optc"
-           in [Text.pack cxxflag <> opt | opt <- ghcOptCxxOptions opts]
-        , ["-opta" <> opt | opt <- ghcOptAsmOptions opts]
-        , concat [["-pgmc", Text.pack cc] | cc <- flag ghcOptCcProgram]
-        , concat [["-pgmcxx", Text.pack cxx] | cxx <- flag ghcOptGppProgram]
+           in [fromString cxxflag <> text opt | opt <- ghcOptCxxOptions opts]
+        , ["-opta" <> text opt | opt <- ghcOptAsmOptions opts]
+        , concat [["-pgmc", path cc] | cc <- flag ghcOptCcProgram]
+        , concat [["-pgmcxx", path cxx] | cxx <- flag ghcOptGppProgram]
         , -----------------
           -- Linker stuff
 
-          ["-optl" <> opt | opt <- ghcOptLinkOptions opts]
-        , ["-l" <> Text.pack lib | lib <- ghcOptLinkLibs opts]
-        , ["-L" <> Text.pack (u dir) | dir <- flags ghcOptLinkLibPath]
+          ["-optl" <> text opt | opt <- ghcOptLinkOptions opts]
+        , ["-l" <> fromString lib | lib <- ghcOptLinkLibs opts]
+        , ["-L" <> path (u dir) | dir <- flags ghcOptLinkLibPath]
         , if isOSX
             then
               concat
-                [ ["-framework", fmwk]
+                [ ["-framework", text fmwk]
                 | fmwk <- flags ghcOptLinkFrameworks
                 ]
             else []
         , if isOSX
             then
               concat
-                [ ["-framework-path", Text.pack (u path)]
-                | path <- flags ghcOptLinkFrameworkDirs
+                [ ["-framework-path", path (u frameworkDirectory)]
+                | frameworkDirectory <- flags ghcOptLinkFrameworkDirs
                 ]
             else []
         , ["-no-hs-main" | flagBool ghcOptLinkNoHsMain]
         , ["-dynload deploy" | not (null (flags ghcOptRPaths))]
-        , ["-optl-Wl,-rpath," <> Text.pack dir | dir <- flags ghcOptRPaths]
-        , map Text.pack (flags ghcOptLinkModDefFiles)
+        , ["-optl-Wl,-rpath," <> path dir | dir <- flags ghcOptRPaths]
+        , map path (flags ghcOptLinkModDefFiles)
         , -------------
           -- Packages
 
@@ -978,19 +998,19 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
                     | unitIdSupported comp -> "-this-unit-id"
                     | packageKeySupported comp -> "-this-package-key"
                     | otherwise -> "-package-name"
-              , this_arg
+              , text this_arg
               ]
             | this_arg <- flag ghcOptThisUnitId
             ]
         , concat
-            [ ["-this-component-id", Text.pack (prettyShow this_cid)]
+            [ ["-this-component-id", fromString (prettyShow this_cid)]
             | this_cid <- flag ghcOptThisComponentId
             ]
         , if null (ghcOptInstantiatedWith opts)
             then []
             else
               [ "-instantiated-with"
-              , Text.pack
+              , fromString
                   ( intercalate
                       ","
                       ( map
@@ -1007,21 +1027,21 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
         , ["-hide-all-packages" | flagBool ghcOptHideAllPackages]
         , ["-Wmissing-home-modules" | flagBool ghcOptWarnMissingHomeModules]
         , ["-no-auto-link-packages" | flagBool ghcOptNoAutoLinkPackages]
-        , packageDbArgsDb (interpretPackageDBStack Nothing (ghcOptPackageDBs opts))
+        , packageDbArgsDbWith path (interpretPackageDBStack Nothing (ghcOptPackageDBs opts))
         , concat $
             let space "" = ""
                 space xs = ' ' : xs
-             in [ ["-package-id", Text.pack (prettyShow ipkgid ++ space (prettyShow rns))]
+             in [ ["-package-id", fromString (prettyShow ipkgid ++ space (prettyShow rns))]
                 | (ipkgid, rns) <- flags ghcOptPackages
                 ]
         , ----------------------------
           -- Language and extensions
 
-          [Text.pack ("-X" ++ prettyShow lang) | lang <- flag ghcOptLanguage]
+          [fromString ("-X" ++ prettyShow lang) | lang <- flag ghcOptLanguage]
         , [ ext'
           | ext <- flags ghcOptExtensions
           , ext' <- case Map.lookup ext (ghcOptExtensionMap opts) of
-              Just (Just arg) -> [Text.pack arg]
+              Just (Just arg) -> [fromString arg]
               Just Nothing -> []
               Nothing ->
                 error $
@@ -1033,24 +1053,24 @@ renderGhcOptions comp _platform@(Platform _arch os) opts
           -- GHCi
 
           concat
-            [ ["-ghci-script", Text.pack script] | script <- ghcOptGHCiScripts opts
+            [ ["-ghci-script", path script] | script <- ghcOptGHCiScripts opts
             ]
         , ---------------
           -- Inputs
 
           -- Specify the input file(s) first, so that in ghci the `main-is` module is
           -- in scope instead of the first module defined in `other-modules`.
-          map (Text.pack . u) $ flags ghcOptInputFiles
-        , concat [["-x", "hs", Text.pack (u script)] | script <- flags ghcOptInputScripts]
-        , [Text.pack (prettyShow modu) | modu <- flags ghcOptInputModules]
-        , concat [["-o", Text.pack (u out)] | out <- flag ghcOptOutputFile]
-        , concat [["-dyno", Text.pack out] | out <- flag ghcOptOutputDynFile]
+          map (path . u) $ flags ghcOptInputFiles
+        , concat [["-x", "hs", path (u script)] | script <- flags ghcOptInputScripts]
+        , [fromString (prettyShow modu) | modu <- flags ghcOptInputModules]
+        , concat [["-o", path (u out)] | out <- flag ghcOptOutputFile]
+        , concat [["-dyno", path out] | out <- flag ghcOptOutputDynFile]
         , -- unit files
-          concat [["-unit", "@" <> Text.pack unit] | unit <- ghcOptUnitFiles opts]
+          concat [["-unit", "@" <> path unit] | unit <- ghcOptUnitFiles opts]
         , ---------------
           -- Extra
 
-          ghcOptExtra opts
+          map text (ghcOptExtra opts)
         ]
   where
     -- See Note [Symbolic paths] in Distribution.Utils.Path
@@ -1069,8 +1089,13 @@ verbosityOpts verbosity
   | otherwise = ["-w", "-v0"]
 
 packageDbArgsDb :: PackageDBStackCWD -> [Text]
+packageDbArgsDb = packageDbArgsDbWith Text.pack
+
+-- | 'packageDbArgsDb' as any type of string, with @path@ converting the
+-- databases' paths.
+packageDbArgsDbWith :: IsString s => (FilePath -> s) -> PackageDBStackCWD -> [s]
 -- special cases to make arguments prettier in common scenarios
-packageDbArgsDb = \case
+packageDbArgsDbWith path = \case
   (GlobalPackageDB : UserPackageDB : dbs)
     | all isSpecific dbs -> concatMap single dbs
   (GlobalPackageDB : dbs)
@@ -1081,7 +1106,7 @@ packageDbArgsDb = \case
     "-clear-package-db"
       : concatMap single dbs
   where
-    single (SpecificPackageDB db) = ["-package-db", Text.pack db]
+    single (SpecificPackageDB db) = ["-package-db", path db]
     single GlobalPackageDB = ["-global-package-db"]
     single UserPackageDB = ["-user-package-db"]
     isSpecific (SpecificPackageDB _) = True
