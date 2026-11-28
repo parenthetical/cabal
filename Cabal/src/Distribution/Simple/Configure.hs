@@ -52,6 +52,7 @@ module Distribution.Simple.Configure
   , computeCompatPackageKey
   , localBuildInfoFile
   , getInstalledPackages
+  , replacePackageDatabases
   , getInstalledPackagesMonitorFiles
   , getInstalledPackagesById
   , getPackageDBContents
@@ -2284,6 +2285,31 @@ getInstalledPackages verbosity comp mbWorkDir packageDBs progdb = do
     -- pkgdb is overridden with an empty one, so we just don't check for them.
     packageDBExists UserPackageDB = pure True
     packageDBExists GlobalPackageDB = pure True
+
+-- | Switch a configuration to another stack of package databases with the
+-- same units, so that a package configured against entries written before
+-- its dependencies were built links against the installed dependencies
+-- without configuring again.
+replacePackageDatabases
+  :: Verbosity
+  -> PackageDBStack
+  -> LocalBuildInfo
+  -> IO LocalBuildInfo
+replacePackageDatabases verbosity packageDBs lbi = do
+  installedPackageSet <-
+    getInstalledPackages verbosity (compiler lbi) (mbWorkDirLBI lbi) packageDBs (withPrograms lbi)
+  dependencies <-
+    for (PackageIndex.allPackages (installedPkgs lbi)) $ \dependency ->
+      maybe
+        (dieWithException verbosity $ MissingDependencyInPackageDatabases (installedUnitId dependency))
+        return
+        (lookupUnitId installedPackageSet (installedUnitId dependency))
+  return
+    lbi
+      { withPackageDB = packageDBs
+      , installedPkgs = PackageIndex.fromList dependencies
+      , configFlags = (configFlags lbi){configPackageDBs = Nothing : map Just packageDBs}
+      }
 
 -- | Like 'getInstalledPackages', but for a single package DB.
 --

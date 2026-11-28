@@ -167,6 +167,7 @@ data CabalException
   | BadVersionDb String Version VersionRange FilePath
   | UnknownVersionDb String VersionRange FilePath
   | MissingCoveredInstalledLibrary UnitId
+  | MissingDependencyInPackageDatabases UnitId
   | SetupHooksException SetupHooksException
   | MultiReplDoesNotSupportComplexReexportedModules PackageName ComponentName
   | StandaloneBytecodeNotSupportedYet
@@ -316,6 +317,7 @@ exceptionCode e = case e of
   BadVersionDb{} -> 8038
   UnknownVersionDb{} -> 1008
   MissingCoveredInstalledLibrary{} -> 9341
+  MissingDependencyInPackageDatabases{} -> 9357
   SetupHooksException err ->
     setupHooksExceptionCode err
   MultiReplDoesNotSupportComplexReexportedModules{} -> 9355
@@ -796,6 +798,10 @@ exceptionMessage e = case e of
     "Failed to find the installed unit '"
       ++ prettyShow unitId
       ++ "' in package database stack."
+  MissingDependencyInPackageDatabases unitId ->
+    "The package databases don't have the unit '"
+      ++ prettyShow unitId
+      ++ "', which the package was configured with."
   SetupHooksException err ->
     setupHooksExceptionMessage err
   MultiReplDoesNotSupportComplexReexportedModules pname cname ->
