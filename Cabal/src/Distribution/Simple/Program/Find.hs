@@ -174,9 +174,13 @@ getExtraPathEnv verbosity env extras = do
 -- | Interpret a 'ProgramSearchPath' to construct a new @$PATH@ env var.
 -- Note that this is close but not perfect because on Windows the search
 -- algorithm looks at more than just the @%PATH%@.
+--
+-- A search path without 'ProgramSearchPathDefault' still gets the
+-- inherited @$PATH@ appended, since the programs Cabal runs, such as a
+-- repl wrapper script, need the system's programs.
 programSearchPathAsPATHVar :: ProgramSearchPath -> IO String
 programSearchPathAsPATHVar searchpath = do
-  ess <- traverse getEntries searchpath
+  ess <- traverse getEntries (searchpath ++ [ProgramSearchPathDefault | ProgramSearchPathDefault `notElem` searchpath])
   return (intercalate [searchPathSeparator] (concat ess))
   where
     getEntries (ProgramSearchPathDir dir) = return [dir]
