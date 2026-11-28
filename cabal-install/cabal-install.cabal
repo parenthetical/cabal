@@ -95,6 +95,7 @@ library
         Distribution.Deprecated.ReadP
         Distribution.Deprecated.ViewAsFieldDescr
 
+        Distribution.Client.BuildBackend.Host
         Distribution.Client.BuildReports.Anonymous
         Distribution.Client.BuildReports.Lens
         Distribution.Client.BuildReports.Storage
