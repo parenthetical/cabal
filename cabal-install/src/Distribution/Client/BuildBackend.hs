@@ -7,6 +7,7 @@ module Distribution.Client.BuildBackend
   , buildBackendCompilerDescription
   , configureBuildBackendCompiler
   , buildBackendPkgConfigDb
+  , buildBackendGlobalPackages
   , buildBackendStoreDirectory
   , buildBackendInplaceUnitsDirectory
   , buildUnitsWithBuildBackend
@@ -24,6 +25,7 @@ import Distribution.Client.ProjectBuilding.BuildBackend
   , buildUnitsWithBackend
   , configureProgramBackendCompiler
   , noBuildBackendEnvironment
+  , programBackendGlobalPackages
   , readBuildBackendCompilerDescriptionPath
   , readBuildBackendPkgConfigDb
   , readBuildBackendUnitEnvironment
@@ -34,6 +36,7 @@ import Distribution.Client.RebuildMonad (Rebuild)
 import Distribution.Package (UnitId)
 import Distribution.Simple.Compiler (Compiler)
 import Distribution.Simple.Flag (fromFlagOrDefault)
+import Distribution.Simple.PackageIndex (InstalledPackageIndex)
 import Distribution.Simple.Program.Db (ProgramDb)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb)
 import Distribution.System (Platform)
@@ -64,6 +67,19 @@ configureBuildBackendCompiler (ProgramBuildBackend backend) verbosity distDirLay
 buildBackendPkgConfigDb :: BuildBackend -> Verbosity -> ProgramDb -> Rebuild (Maybe PkgConfigDb)
 buildBackendPkgConfigDb HostBuildBackend verbosity programDb = getPkgConfigDb verbosity programDb
 buildBackendPkgConfigDb (ProgramBuildBackend backend) verbosity _ = Just <$> readBuildBackendPkgConfigDb verbosity backend
+
+-- | A program backend's compiler description has the global packages, so
+-- planning doesn't run the compiler's ghc-pkg.
+buildBackendGlobalPackages
+  :: BuildBackend
+  -> Verbosity
+  -> DistDirLayout
+  -> ProjectConfig
+  -> Rebuild InstalledPackageIndex
+  -> Rebuild InstalledPackageIndex
+buildBackendGlobalPackages HostBuildBackend _ _ _ readHostPackageDbs = readHostPackageDbs
+buildBackendGlobalPackages (ProgramBuildBackend backend) verbosity distDirLayout projectConfig _ =
+  liftIO $ programBackendGlobalPackages verbosity distDirLayout backend projectConfig
 
 -- | The store that installed units go in, given the configured one. A
 -- program can't build on units that cabal built, so it gets a store of

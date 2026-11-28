@@ -35,6 +35,7 @@ module Distribution.Client.ProjectBuilding.BuildBackend
   , readBuildBackendPkgConfigDb
   , readBuildBackendCompilerDescriptionPath
   , configureProgramBackendCompiler
+  , programBackendGlobalPackages
   , writeCompilerDescription
   , readCompilerDescription
   , buildBackendProgramChoices
@@ -176,11 +177,23 @@ configureProgramBackendCompiler verbosity distDirLayout backend projectConfig = 
   case buildBackendProgramChoices projectConfig of
     [] -> return ()
     programChoices -> dieWithException verbosity $ BuildBackendChoosesPrograms backend programChoices
-  descriptionPath <- case projectConfigBuildBackendCompilerDescription (projectConfigShared projectConfig) of
+  (compiler, platform, programDb, _globalPackages) <-
+    readCompilerDescription =<< programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig
+  return (compiler, platform, programDb)
+
+programBackendGlobalPackages :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO InstalledPackageIndex
+programBackendGlobalPackages verbosity distDirLayout backend projectConfig = do
+  (_compiler, _platform, _programDb, globalPackages) <-
+    readCompilerDescription =<< programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig
+  return globalPackages
+
+-- | The compiler description that cabal asked the backend for at the start
+-- of the command, or the backend's answer now.
+programBackendCompilerDescriptionPath :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO FilePath
+programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig =
+  case projectConfigBuildBackendCompilerDescription (projectConfigShared projectConfig) of
     Flag descriptionPath -> return descriptionPath
     NoFlag -> readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend
-  (compiler, platform, programDb, _globalPackages) <- readCompilerDescription descriptionPath
-  return (compiler, platform, programDb)
 
 -- | Write a compiler description in its 'Binary' encoding.
 writeCompilerDescription :: FilePath -> Compiler -> Platform -> ProgramDb -> InstalledPackageIndex -> IO ()

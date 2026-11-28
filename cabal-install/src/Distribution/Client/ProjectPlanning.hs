@@ -129,6 +129,7 @@ import Distribution.Client.PackageHash
 import Distribution.Client.BuildBackend
   ( buildBackendInplaceUnitsDirectory
   , buildBackendPkgConfigDb
+  , buildBackendGlobalPackages
   , buildBackendUnitProgramPathExtra
   , configureBuildBackendCompiler
   , projectBuildBackend
@@ -717,12 +718,12 @@ rebuildInstallPlan
             )
             $ do
               installedPkgIndex <-
-                getInstalledPackages
+                buildBackendGlobalPackages
+                  (projectBuildBackend projectConfigShared)
                   verbosity
-                  compiler
-                  progdb
-                  platform
-                  corePackageDbs
+                  distDirLayout
+                  projectConfig
+                  (getInstalledPackages verbosity compiler progdb platform corePackageDbs)
               (sourcePkgDb, tis, ar) <-
                 getSourcePackages
                   verbosity
