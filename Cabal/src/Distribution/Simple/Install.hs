@@ -17,6 +17,7 @@ module Distribution.Simple.Install
   ( install
   , install_setupHooks
   , installFileGlob
+  , installIncludeFiles
   ) where
 
 import Distribution.Compat.Prelude
