@@ -10,7 +10,10 @@ data ParStratX sem
     UseSem sem
   | -- | No parallelism (neither `-jN` nor `--semaphore`, but could be `-j1`).
     Serial
-  deriving (Show)
+  deriving (Show, Generic)
+
+instance Binary sem => Binary (ParStratX sem)
+instance Structured sem => Structured (ParStratX sem)
 
 instance NFData sem => NFData (ParStratX sem) where
   rnf (NumJobs m) = rnf m

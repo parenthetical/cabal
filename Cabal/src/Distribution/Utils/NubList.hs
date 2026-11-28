@@ -79,7 +79,7 @@ instance NFData a => NFData (NubList a) where
 -- unlike the normal 'NubList', which is left-biased. Built on top of
 -- 'ordNubRight' and 'listUnionRight'.
 newtype NubListR a = NubListR {fromNubListR :: [a]}
-  deriving (Eq)
+  deriving (Eq, Generic)
 
 -- | Smart constructor for the NubListR type.
 toNubListR :: Ord a => [a] -> NubListR a
@@ -97,6 +97,13 @@ instance Ord a => Semigroup (NubListR a) where
 
 instance Show a => Show (NubListR a) where
   show (NubListR list) = show list
+
+-- | As for 'NubList', the same as for '[a]'.
+instance (Ord a, Binary a) => Binary (NubListR a) where
+  put (NubListR l) = put l
+  get = fmap toNubListR get
+
+instance Structured a => Structured (NubListR a)
 
 instance (Ord a, Read a) => Read (NubListR a) where
   readPrec = readNubList toNubListR

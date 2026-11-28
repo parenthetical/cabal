@@ -616,6 +616,9 @@ data GhcOptions = GhcOptions
   deriving (Show, Generic)
   deriving (Semigroup, Monoid) via Generically GhcOptions
 
+instance Binary GhcOptions
+instance Structured GhcOptions
+
 data GhcMode
   = -- | @ghc -c@
     GhcModeCompile
@@ -631,7 +634,10 @@ data GhcMode
     GhcModeMergeObjs
   --             | GhcModeDepAnalysis -- ^ @ghc -M@
   --             | GhcModeEvaluate    -- ^ @ghc -e@
-  deriving (Show, Eq)
+  deriving (Show, Eq, Generic)
+
+instance Binary GhcMode
+instance Structured GhcMode
 
 data GhcOptimisation
   = -- | @-O0@
@@ -642,7 +648,10 @@ data GhcOptimisation
     GhcMaximumOptimisation
   | -- | e.g. @-Odph@
     GhcSpecialOptimisation String
-  deriving (Show, Eq)
+  deriving (Show, Eq, Generic)
+
+instance Binary GhcOptimisation
+instance Structured GhcOptimisation
 
 data GhcDynLinkMode
   = -- | @-static@
@@ -651,7 +660,10 @@ data GhcDynLinkMode
     GhcDynamicOnly
   | -- | @-static -dynamic-too@
     GhcStaticAndDynamic
-  deriving (Show, Eq)
+  deriving (Show, Eq, Generic)
+
+instance Binary GhcDynLinkMode
+instance Structured GhcDynLinkMode
 
 data GhcObjectMode
   = -- | -fobject-code
@@ -660,7 +672,10 @@ data GhcObjectMode
     GhcByteCode
   | -- | -fbyte-code-and-object-code
     GhcByteCodeAndObjectCode
-  deriving (Show, Eq)
+  deriving (Show, Eq, Generic)
+
+instance Binary GhcObjectMode
+instance Structured GhcObjectMode
 
 data GhcProfAuto
   = -- | @-fprof-auto@
@@ -671,7 +686,10 @@ data GhcProfAuto
     GhcProfAutoExported
   | -- | @-fprof-late
     GhcProfLate
-  deriving (Show, Eq)
+  deriving (Show, Eq, Generic)
+
+instance Binary GhcProfAuto
+instance Structured GhcProfAuto
 
 runGHC
   :: Verbosity
