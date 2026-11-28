@@ -3,6 +3,7 @@
 module Distribution.Client.ProjectConfig.Lens where
 
 import Data.Text (Text)
+import Distribution.Client.BuildBackend.Types (BuildBackend)
 import Distribution.Client.BuildReports.Types (ReportLevel (..))
 import Distribution.Client.CmdInstall.ClientInstallFlags (ClientInstallFlags (..))
 import Distribution.Client.Dependency.Types (PreSolver (..))
@@ -186,7 +187,7 @@ projectConfigStoreDir :: Lens' ProjectConfigShared (Flag FilePath)
 projectConfigStoreDir f s = fmap (\x -> s{T.projectConfigStoreDir = x}) (f (T.projectConfigStoreDir s))
 {-# INLINEABLE projectConfigStoreDir #-}
 
-projectConfigBuildBackend :: Lens' ProjectConfigShared (Flag FilePath)
+projectConfigBuildBackend :: Lens' ProjectConfigShared (Flag BuildBackend)
 projectConfigBuildBackend f s = fmap (\x -> s{T.projectConfigBuildBackend = x}) (f (T.projectConfigBuildBackend s))
 {-# INLINEABLE projectConfigBuildBackend #-}
 

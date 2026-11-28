@@ -30,6 +30,7 @@ import Distribution.Client.Compat.Prelude
 import Prelude ()
 
 import qualified Data.ByteString.Char8 as BS
+import Distribution.Client.BuildBackend.Types (BuildBackend)
 import Distribution.Client.BuildReports.Types
   ( ReportLevel (..)
   )
@@ -215,9 +216,9 @@ data ProjectConfigShared = ProjectConfigShared
   , projectConfigActiveRepos :: Flag ActiveRepos
   , projectConfigIndexState :: Flag TotalIndexState
   , projectConfigStoreDir :: Flag FilePath
-  , projectConfigBuildBackend :: Flag FilePath
-  -- ^ A program that builds the plan's units instead of cabal, from
-  -- CABAL_BUILD_BACKEND. See "Distribution.Client.ProjectBuilding.BuildBackend".
+  , projectConfigBuildBackend :: Flag BuildBackend
+  -- ^ What builds the plan's units: the host backend, or a program from
+  -- CABAL_BUILD_BACKEND. See "Distribution.Client.BuildBackend".
   , projectConfigBuildBackendCompilerDescription :: Flag FilePath
   -- ^ The build backend's compiler description, which cabal asks the
   -- backend for once per command.

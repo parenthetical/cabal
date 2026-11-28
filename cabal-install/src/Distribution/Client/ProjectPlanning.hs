@@ -126,12 +126,12 @@ import Distribution.Client.HashValue
 import Distribution.Client.HttpUtils
 import Distribution.Client.JobControl
 import Distribution.Client.PackageHash
-import Distribution.Client.BuildBackend.Host (configureHostCompiler, getPkgConfigDb)
-import Distribution.Client.ProjectBuilding.BuildBackend
-  ( buildBackendProgramChoices
-  , readBuildBackendCompilerDescriptionPath
-  , readBuildBackendPkgConfigDb
-  , readCompilerDescription
+import Distribution.Client.BuildBackend
+  ( buildBackendInplaceUnitsDirectory
+  , buildBackendPkgConfigDb
+  , buildBackendUnitProgramPathExtra
+  , configureBuildBackendCompiler
+  , projectBuildBackend
   )
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Import (docProjectConfigFiles)
@@ -528,30 +528,21 @@ rebuildProjectConfig
                   $ projectConfigProvenance projectConfig
             ]
 
--- | Configure the compiler. This results in a program database that contains
--- the **configured** compiler (which is stored in a cache)
--- and **unconfigured** related programs (cannot be cached, as unconfigured).
---
--- With a build backend, the compiler and the programs come from the
--- backend's compiler description, and an option that chooses a program is
--- an error. Otherwise see 'configureHostCompiler'.
+-- | The compiler and the programs, which the project's build backend
+-- chooses ("Distribution.Client.BuildBackend"). With the host backend, the
+-- program database has the configured compiler, which is cached, and the
+-- unconfigured related programs, which can't be.
 configureCompiler
   :: Verbosity
   -> DistDirLayout
   -> ProjectConfig
   -> Rebuild (Compiler, Platform, ProgramDb)
-configureCompiler verbosity distDirLayout projectConfig
-  | Flag backend <- projectConfigBuildBackend (projectConfigShared projectConfig) = liftIO $ do
-      case buildBackendProgramChoices projectConfig of
-        [] -> return ()
-        programChoices -> dieWithException verbosity $ BuildBackendChoosesPrograms backend programChoices
-      descriptionPath <- case projectConfigBuildBackendCompilerDescription (projectConfigShared projectConfig) of
-        Flag descriptionPath -> return descriptionPath
-        NoFlag -> readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend
-      (compiler, platform, programDb, _globalPackages) <- readCompilerDescription descriptionPath
-      return (compiler, platform, programDb)
 configureCompiler verbosity distDirLayout projectConfig =
-  configureHostCompiler verbosity distDirLayout projectConfig
+  configureBuildBackendCompiler
+    (projectBuildBackend (projectConfigShared projectConfig))
+    verbosity
+    distDirLayout
+    projectConfig
 
 ------------------------------------------------------------------------------
 
@@ -738,10 +729,7 @@ rebuildInstallPlan
                   withRepoCtx
                   (solverSettingIndexState solverSettings)
                   (solverSettingActiveRepos solverSettings)
-              -- A build backend provides the C libraries itself.
-              pkgConfigDB <- case projectConfigBuildBackend projectConfigShared of
-                Flag backend -> Just <$> readBuildBackendPkgConfigDb verbosity backend
-                NoFlag -> getPkgConfigDb verbosity progdb
+              pkgConfigDB <- buildBackendPkgConfigDb (projectBuildBackend projectConfigShared) verbosity progdb
 
               -- TODO: [code cleanup] it'd be better if the Compiler contained the
               -- ConfiguredPrograms that it needs, rather than relying on the progdb
@@ -1663,6 +1651,7 @@ elaborateInstallPlan
     return (x, elaboratedSharedConfig)
     where
       configuredProgramsHash = hashValue (Binary.encode (configuredPrograms compilerProgDb))
+      buildBackend = projectBuildBackend sharedPackageConfig
 
       elaboratedSharedConfig =
         ElaboratedSharedConfig
@@ -1679,9 +1668,8 @@ elaborateInstallPlan
           , pkgConfigInplacePackageDB = distPackageDB (compilerId compiler)
           , pkgConfigStoreDirectory = (\layout -> storeDirectory layout compiler) <$> storeDirLayout
           , pkgConfigInplaceInstallDirs = defaultInstallDirs
-          , pkgConfigBuildBackendInplaceUnitsDirectory =
-              distBuildBackendInplaceUnitsDirectory <$ flagToMaybe (projectConfigBuildBackend sharedPackageConfig)
-          , pkgConfigBuildBackend = flagToMaybe (projectConfigBuildBackend sharedPackageConfig)
+          , pkgConfigBuildBackendInplaceUnitsDirectory = buildBackendInplaceUnitsDirectory buildBackend distDirLayout
+          , pkgConfigBuildBackend = buildBackend
           }
 
       preexistingInstantiatedPkgs :: Map UnitId FullUnitId
@@ -2403,11 +2391,10 @@ elaborateInstallPlan
                   )
                   (getMapMappend $ perPkgOption pkgid packageConfigProgramArgs)
 
-            -- A build backend's units get their programs from the backend,
-            -- not from directories on the host.
-            elabProgramPathExtra = case projectConfigBuildBackend sharedPackageConfig of
-              Flag _ -> []
-              NoFlag -> fromNubList $ perPkgOption pkgid packageConfigProgramPathExtra
+            elabProgramPathExtra =
+              buildBackendUnitProgramPathExtra buildBackend $
+                fromNubList $
+                  perPkgOption pkgid packageConfigProgramPathExtra
             elabConfiguredProgramsHash = configuredProgramsHash
             elabConfigureScriptArgs = Text.unpack <$> perPkgOptionList pkgid packageConfigConfigureArgs
             elabExtraLibDirs = perPkgOptionList pkgid packageConfigExtraLibDirs

@@ -34,6 +34,7 @@ module Distribution.Client.ProjectBuilding.BuildBackend
   , readBuildBackendRegistrations
   , readBuildBackendPkgConfigDb
   , readBuildBackendCompilerDescriptionPath
+  , configureProgramBackendCompiler
   , writeCompilerDescription
   , readCompilerDescription
   , buildBackendProgramChoices
@@ -63,7 +64,7 @@ import Distribution.Simple.PackageIndex (InstalledPackageIndex)
 import Distribution.Simple.Program.Builtin (builtinPrograms)
 import Distribution.Simple.Program.Db (ProgramDb, restoreProgramDb, setProgramSearchPath)
 import Distribution.Simple.Errors (CabalException (RawSystemStdout, RegisMultiplePkgNotSupported))
-import Distribution.Simple.Flag (pattern Flag)
+import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
 import Distribution.Simple.Setup (ConfigFlags (..))
 import qualified Distribution.Simple.GHC as GHC
 import qualified Distribution.Simple.Program.HcPkg as HcPkg
@@ -166,6 +167,20 @@ readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend = do
   case lines output of
     [descriptionPath] -> return descriptionPath
     _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend output
+
+-- | The compiler and the programs of the build backend's compiler
+-- description, instead of a compiler that cabal finds on the host. An
+-- option that chooses a program is an error.
+configureProgramBackendCompiler :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO (Compiler, Platform, ProgramDb)
+configureProgramBackendCompiler verbosity distDirLayout backend projectConfig = do
+  case buildBackendProgramChoices projectConfig of
+    [] -> return ()
+    programChoices -> dieWithException verbosity $ BuildBackendChoosesPrograms backend programChoices
+  descriptionPath <- case projectConfigBuildBackendCompilerDescription (projectConfigShared projectConfig) of
+    Flag descriptionPath -> return descriptionPath
+    NoFlag -> readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend
+  (compiler, platform, programDb, _globalPackages) <- readCompilerDescription descriptionPath
+  return (compiler, platform, programDb)
 
 -- | Write a compiler description in its 'Binary' encoding.
 writeCompilerDescription :: FilePath -> Compiler -> Platform -> ProgramDb -> InstalledPackageIndex -> IO ()

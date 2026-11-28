@@ -71,6 +71,7 @@ module Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
+import Distribution.Client.BuildBackend.Types (BuildBackend, buildBackendCacheFileName)
 import Distribution.Client.HashValue (HashValue)
 import Distribution.Client.PackageHash
 import Distribution.Client.TargetSelector
@@ -210,9 +211,8 @@ data ElaboratedSharedConfig = ElaboratedSharedConfig
   , pkgConfigInplaceInstallDirs :: InstallDirs.InstallDirTemplates
   , pkgConfigBuildBackendInplaceUnitsDirectory :: Maybe FilePath
   -- ^ Where the build backend links the units that are built in place,
-  -- by unit id. 'Nothing' when cabal builds the units itself.
-  , pkgConfigBuildBackend :: Maybe FilePath
-  -- ^ The build backend. 'Nothing' when cabal builds the units itself.
+  -- by unit id. 'Nothing' when they stay in their build directories.
+  , pkgConfigBuildBackend :: BuildBackend
   }
   deriving (Show, Generic)
 
@@ -763,13 +763,9 @@ elabInplaceDependencyBuildCacheFiles layout sconf plan root_elab =
       guard (isInplaceBuildStyle (elabBuildStyle elab))
       return $ distPackageCacheFile layout (elabDistDirParams sconf elab) (packageCacheFileName sconf "build")
 
--- | The name of one of a package's cache files. Builds by a build backend
--- keep their own cache files, so that turning the backend on or off
--- builds the package again.
+-- | The name of one of a package's cache files.
 packageCacheFileName :: ElaboratedSharedConfig -> String -> String
-packageCacheFileName shared name = case pkgConfigBuildBackendInplaceUnitsDirectory shared of
-  Just _ -> "build-backend-" ++ name
-  Nothing -> name
+packageCacheFileName shared = buildBackendCacheFileName (pkgConfigBuildBackend shared)
 
 -- | Some extra metadata associated with an
 -- 'ElaboratedConfiguredPackage' which indicates that the "package"

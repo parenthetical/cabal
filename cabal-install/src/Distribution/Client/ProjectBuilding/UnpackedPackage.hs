@@ -29,12 +29,12 @@ module Distribution.Client.ProjectBuilding.UnpackedPackage
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
+import Distribution.Client.BuildBackend (buildBackendConfiguresInBuildDirectory, buildBackendUnitEnvironment)
 import Distribution.Client.PackageHash (renderPackageHashInputs)
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( BuildBackendEnvironment (..)
   , noBuildBackendEnvironment
   , readBuildBackendRegistrations
-  , readBuildBackendUnitEnvironment
   , withBuildBackendDirectories
   )
 import Distribution.Client.ProjectBuilding.Types
@@ -221,9 +221,8 @@ buildAndRegisterUnpackedPackage
           annotateFailure mlogFile ConfigureFailed $ do
             -- The backend provides the C libraries, so configure has to
             -- run in its environment.
-            backendEnvironment <- case pkgConfigBuildBackend pkgshared of
-              Just backend -> readBuildBackendUnitEnvironment verbosity distDirLayout backend plan pkgshared (elabUnitId pkg)
-              Nothing -> return noBuildBackendEnvironment
+            backendEnvironment <-
+              buildBackendUnitEnvironment (pkgConfigBuildBackend pkgshared) verbosity distDirLayout plan pkgshared (elabUnitId pkg)
             setupWithBackendEnvironment
               backendEnvironment
               configureCommand
@@ -791,9 +790,8 @@ buildInplaceUnpackedPackage
               -- version of cabal-install). We can't use it at all, so we must
               -- re-configure.
               Left Cabal.ConfigStateFileBadVersion{} -> configure_action
-              -- A build backend builds a unit without configuring it here.
               Left Cabal.ConfigStateFileMissing{}
-                | isJust (pkgConfigBuildBackendInplaceUnitsDirectory pkgshared) -> configure_action
+                | not (buildBackendConfiguresInBuildDirectory (pkgConfigBuildBackend pkgshared)) -> configure_action
               -- Other errors reflect genuine problems: re-throw them.
               Left err -> throwIO err
               Right lbi_wo_programs -> do
