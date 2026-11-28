@@ -126,7 +126,12 @@ import Distribution.Client.HashValue
 import Distribution.Client.HttpUtils
 import Distribution.Client.JobControl
 import Distribution.Client.PackageHash
-import Distribution.Client.ProjectBuilding.BuildBackend (readBuildBackendPkgConfigDb)
+import Distribution.Client.ProjectBuilding.BuildBackend
+  ( buildBackendProgramChoices
+  , readBuildBackendCompilerDescriptionPath
+  , readBuildBackendPkgConfigDb
+  , readCompilerDescription
+  )
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Import (docProjectConfigFiles)
 import Distribution.Client.ProjectConfig.Legacy
@@ -389,7 +394,7 @@ rebuildProjectConfig
         , distProjectFile ProjectFileKeyMain
         , (projectConfigHcFlavor, projectConfigHcPath, projectConfigHcPkg)
         , projectConfigProjectFileParser
-        , progsearchpath
+        , (progsearchpath, projectConfigBuildBackendCompilerDescription)
         , packageConfigProgramPaths
         , packageConfigProgramPathExtra
         )
@@ -421,7 +426,7 @@ rebuildProjectConfig
 
     return (projectConfig <> cliConfig, localPackages)
     where
-      ProjectConfigShared{projectConfigHcFlavor, projectConfigHcPath, projectConfigHcPkg, projectConfigProjectFileParser, projectConfigIgnoreProject, projectConfigConfigFile} =
+      ProjectConfigShared{projectConfigHcFlavor, projectConfigHcPath, projectConfigHcPkg, projectConfigProjectFileParser, projectConfigIgnoreProject, projectConfigConfigFile, projectConfigBuildBackendCompilerDescription} =
         projectConfigShared cliConfig
 
       PackageConfig{packageConfigProgramPaths, packageConfigProgramPathExtra} =
@@ -533,11 +538,25 @@ rebuildProjectConfig
 -- In the case of @GHC@, we configure @ghc@ and @ghc-pkg@, and provide
 -- unconfigured attendant programs such as @hsc2hs@, @haddock@ and toolchain
 -- programs such as @ar@, @ld@. See 'Distribution.Simple.GHC.configure'.
+--
+-- With a build backend, the compiler and the programs are those of the
+-- backend's compiler description, and an option that chooses a program is
+-- an error.
 configureCompiler
   :: Verbosity
   -> DistDirLayout
   -> ProjectConfig
   -> Rebuild (Compiler, Platform, ProgramDb)
+configureCompiler verbosity distDirLayout projectConfig
+  | Flag backend <- projectConfigBuildBackend (projectConfigShared projectConfig) = liftIO $ do
+      case buildBackendProgramChoices projectConfig of
+        [] -> return ()
+        programChoices -> dieWithException verbosity $ BuildBackendChoosesPrograms backend programChoices
+      descriptionPath <- case projectConfigBuildBackendCompilerDescription (projectConfigShared projectConfig) of
+        Flag descriptionPath -> return descriptionPath
+        NoFlag -> readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend
+      (compiler, platform, programDb, _globalPackages) <- readCompilerDescription descriptionPath
+      return (compiler, platform, programDb)
 configureCompiler
   verbosity
   DistDirLayout
@@ -2543,7 +2562,11 @@ elaborateInstallPlan
                   )
                   (getMapMappend $ perPkgOption pkgid packageConfigProgramArgs)
 
-            elabProgramPathExtra = fromNubList $ perPkgOption pkgid packageConfigProgramPathExtra
+            -- A build backend's units get their programs from the backend,
+            -- not from directories on the host.
+            elabProgramPathExtra = case projectConfigBuildBackend sharedPackageConfig of
+              Flag _ -> []
+              NoFlag -> fromNubList $ perPkgOption pkgid packageConfigProgramPathExtra
             elabConfiguredProgramsHash = configuredProgramsHash
             elabConfigureScriptArgs = Text.unpack <$> perPkgOptionList pkgid packageConfigConfigureArgs
             elabExtraLibDirs = perPkgOptionList pkgid packageConfigExtraLibDirs

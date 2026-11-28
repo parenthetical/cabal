@@ -623,6 +623,7 @@ instance Arbitrary ProjectConfigShared where
     projectConfigProgPathExtra <- toNubList <$> listOf arbitraryShortToken
     projectConfigMultiRepl <- arbitrary
     let projectConfigBuildBackend = mempty -- Only CABAL_BUILD_BACKEND sets it.
+        projectConfigBuildBackendCompilerDescription = mempty -- Only the backend sets it.
     return ProjectConfigShared{..}
     where
       arbitraryConstraints :: Gen [(UserConstraint, ConstraintSource)]

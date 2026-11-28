@@ -674,6 +674,8 @@ convertLegacyAllPackageFlags globalFlags configFlags configExFlags installFlags 
 
     -- Only CABAL_BUILD_BACKEND sets it.
     projectConfigBuildBackend = mempty
+    -- Only the backend sets it.
+    projectConfigBuildBackendCompilerDescription = mempty
 
     ConfigFlags
       { configCommonFlags = commonFlags

@@ -111,7 +111,7 @@ import System.Directory
 import Prelude ()
 
 import Distribution.Client.ProjectBuilding
-import Distribution.Client.ProjectBuilding.BuildBackend (buildUnitsWithBackend)
+import Distribution.Client.ProjectBuilding.BuildBackend (buildUnitsWithBackend, readBuildBackendCompilerDescriptionPath)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectPlanOutput
 import Distribution.Client.ProjectPlanning hiding
@@ -272,9 +272,23 @@ establishProjectBaseContextWithRoot
   -> ProjectRoot
   -> CurrentCommand
   -> IO ProjectBaseContext
-establishProjectBaseContextWithRoot verbosity cliConfig projectRoot currentCommand = do
-  let haddockOutputDir = flagToMaybe (packageConfigHaddockOutputDir (projectConfigLocalPackages cliConfig))
+establishProjectBaseContextWithRoot verbosity cliConfigWithoutBackend projectRoot currentCommand = do
+  let haddockOutputDir = flagToMaybe (packageConfigHaddockOutputDir (projectConfigLocalPackages cliConfigWithoutBackend))
   let distDirLayout = defaultDistDirLayout projectRoot mdistDirectory haddockOutputDir
+
+  -- The backend's compiler goes into reading the project's config too,
+  -- which evaluates its conditionals against the compiler.
+  buildBackend <- mfilter (not . null) <$> lookupEnv "CABAL_BUILD_BACKEND"
+  compilerDescription <- traverse (readBuildBackendCompilerDescriptionPath verbosity distDirLayout) buildBackend
+  let sharedConfigWithoutBackend = projectConfigShared cliConfigWithoutBackend
+      cliConfig =
+        cliConfigWithoutBackend
+          { projectConfigShared =
+              sharedConfigWithoutBackend
+                { projectConfigBuildBackend = maybe Setup.NoFlag Setup.Flag buildBackend
+                , projectConfigBuildBackendCompilerDescription = maybe Setup.NoFlag Setup.Flag compilerDescription
+                }
+          }
 
   httpTransport <-
     configureTransport
@@ -289,16 +303,7 @@ establishProjectBaseContextWithRoot verbosity cliConfig projectRoot currentComma
       distDirLayout
       cliConfig
 
-  buildBackendFromEnvironment <- lookupEnv "CABAL_BUILD_BACKEND"
-  let sharedConfigFromFiles = projectConfigShared projectConfigFromFiles
-      projectConfig =
-        projectConfigFromFiles
-          { projectConfigShared =
-              sharedConfigFromFiles
-                { projectConfigBuildBackend =
-                    maybe Setup.NoFlag Setup.Flag (mfilter (not . null) buildBackendFromEnvironment)
-                }
-          }
+  let projectConfig = projectConfigFromFiles
 
       ProjectConfigBuildOnly
         { projectConfigLogsDir
@@ -342,7 +347,7 @@ establishProjectBaseContextWithRoot verbosity cliConfig projectRoot currentComma
       }
   where
     mdistDirectory = Setup.flagToMaybe projectConfigDistDir
-    ProjectConfigShared{projectConfigDistDir} = projectConfigShared cliConfig
+    ProjectConfigShared{projectConfigDistDir} = projectConfigShared cliConfigWithoutBackend
     installedPackages = Nothing
 
 -- | This holds the context between the pre-build, build and post-build phases.

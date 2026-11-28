@@ -143,6 +143,8 @@ data DistDirLayout = DistDirLayout
   -- ^ Where a build backend keeps what a unit's environment refers to, in
   -- a directory per unit id. See
   -- "Distribution.Client.ProjectBuilding.BuildBackend".
+  , distBuildBackendCompilerDescriptionLink :: FilePath
+  -- ^ The link that keeps the build backend's compiler description.
   }
 
 -- | The layout of a cabal nix-style store.
@@ -304,6 +306,9 @@ defaultDistDirLayout projectRoot mdistDirectory haddockOutputDir =
 
     distBuildBackendUnitEnvironmentsDirectory :: FilePath
     distBuildBackendUnitEnvironmentsDirectory = distDirectory </> "build-backend" </> "environment"
+
+    distBuildBackendCompilerDescriptionLink :: FilePath
+    distBuildBackendCompilerDescriptionLink = distDirectory </> "build-backend" </> "compiler-description"
 
 defaultStoreDirLayout :: FilePath -> StoreDirLayout
 defaultStoreDirLayout storeRoot =

@@ -1,3 +1,5 @@
+{-# LANGUAGE PatternSynonyms #-}
+
 -- | Building a plan's units with another program, the build backend,
 -- instead of with cabal's per-unit phases.
 --
@@ -17,18 +19,24 @@
 -- cabal then registers the libraries and runs the tests from the links,
 -- and the commands that look for a unit's files look there.
 --
--- The backend also provides the C libraries that units find with
--- pkg-config or list in @extra-libraries@, so cabal plans with the
--- pkg-config modules that @PROGRAM pkg-config-modules@ prints, not with
--- the host's. When cabal configures a unit itself, for its tests,
--- benchmarks or repl, it does so in the environment that
--- @PROGRAM unit-environment@ prints.
+-- The backend also provides the toolchain. cabal plans with the compiler
+-- and the programs of the compiler description that
+-- @PROGRAM compiler-description LINK@ names, instead of finding a compiler
+-- and programs on the host, and with the pkg-config modules that
+-- @PROGRAM pkg-config-modules@ prints, for the C libraries that units find
+-- with pkg-config or list in @extra-libraries@. When cabal configures a
+-- unit itself, for its tests, benchmarks or repl, it does so in the
+-- environment that @PROGRAM unit-environment@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , buildBackendUnitDirectory
   , registerBuildBackendUnits
   , readBuildBackendRegistrations
   , readBuildBackendPkgConfigDb
+  , readBuildBackendCompilerDescriptionPath
+  , writeCompilerDescription
+  , readCompilerDescription
+  , buildBackendProgramChoices
   , BuildBackendEnvironment (..)
   , noBuildBackendEnvironment
   , readBuildBackendUnitEnvironment
@@ -44,18 +52,24 @@ import qualified Distribution.Client.InstallPlan as InstallPlan
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.RebuildMonad (Rebuild, monitorFileHashed, monitorFiles)
 
+import Distribution.Client.ProjectConfig.Types (MapLast (..), MapMappend (..), PackageConfig (..), ProjectConfig (..), ProjectConfigShared (..))
 import Distribution.Client.Types.PackageLocation (PackageLocation (..))
 import qualified Distribution.Compat.Graph as Graph
 import Distribution.Compiler (CompilerFlavor (GHC))
 import Distribution.InstalledPackageInfo (InstalledPackageInfo, parseInstalledPackageInfo)
 import Distribution.Package (UnitId)
-import Distribution.Simple.Compiler (coercePackageDBStack, compilerFlavor, registrationPackageDB)
+import Distribution.Simple.Compiler (Compiler, coercePackageDBStack, compilerFlavor, registrationPackageDB)
+import Distribution.Simple.PackageIndex (InstalledPackageIndex)
+import Distribution.Simple.Program.Builtin (builtinPrograms)
+import Distribution.Simple.Program.Db (ProgramDb, restoreProgramDb, setProgramSearchPath)
 import Distribution.Simple.Errors (CabalException (RawSystemStdout, RegisMultiplePkgNotSupported))
+import Distribution.Simple.Flag (pattern Flag)
 import Distribution.Simple.Setup (ConfigFlags (..))
 import qualified Distribution.Simple.GHC as GHC
 import qualified Distribution.Simple.Program.HcPkg as HcPkg
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode, rawSystemStdInOut, rawSystemStdout)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
+import Distribution.System (Platform)
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.IOData (IODataMode (IODataModeText))
 import Distribution.Utils.Path (makeSymbolicPath)
@@ -66,7 +80,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Map as Map
 import System.Directory (doesDirectoryExist, listDirectory)
-import System.FilePath (makeRelative, takeExtension, (</>))
+import System.FilePath (makeRelative, takeDirectory, takeExtension, (</>))
 
 -- | Where the build backend links a unit's installed files: the unit's
 -- entry in the store for a unit that is installed, and a directory of the
@@ -139,6 +153,50 @@ readBuildBackendPkgConfigDb verbosity backend = do
       ("module", ' ' : name) -> return (Left name)
       ("file", ' ' : path) -> return (Right path)
       _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
+
+-- | Ask the build backend for its compiler description. cabal runs
+-- @PROGRAM compiler-description LINK@, which makes @LINK@ a link to the
+-- description, so that it stays as long as the link does, and prints the
+-- description's path.
+readBuildBackendCompilerDescriptionPath :: Verbosity -> DistDirLayout -> FilePath -> IO FilePath
+readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend = do
+  let link = distBuildBackendCompilerDescriptionLink distDirLayout
+  createDirectoryIfMissingVerbose verbosity True (takeDirectory link)
+  output <- rawSystemStdout verbosity backend ["compiler-description", link]
+  case lines output of
+    [descriptionPath] -> return descriptionPath
+    _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend output
+
+-- | Write a compiler description in its 'Binary' encoding.
+writeCompilerDescription :: FilePath -> Compiler -> Platform -> ProgramDb -> InstalledPackageIndex -> IO ()
+writeCompilerDescription descriptionPath compiler platform programDb globalPackages =
+  LBS.writeFile descriptionPath (Binary.encode (compiler, platform, programDb, globalPackages))
+
+-- | Read a compiler description. Its program database knows Cabal's
+-- built-in programs and has an empty search path, so cabal doesn't look
+-- on the host for a program that the description doesn't have.
+readCompilerDescription :: FilePath -> IO (Compiler, Platform, ProgramDb, InstalledPackageIndex)
+readCompilerDescription descriptionPath = do
+  (compiler, platform, storedProgramDb, globalPackages) <- Binary.decode <$> LBS.readFile descriptionPath
+  return (compiler, platform, setProgramSearchPath [] (restoreProgramDb builtinPrograms storedProgramDb), globalPackages)
+
+-- | The options that choose a program, which a build backend chooses
+-- instead. @extra-prog-path@ isn't one: cabal still uses it for the
+-- programs it runs itself.
+buildBackendProgramChoices :: ProjectConfig -> [String]
+buildBackendProgramChoices projectConfig =
+  ["with-compiler (-w)" | Flag _ <- [projectConfigHcPath shared]]
+    ++ ["with-hc-pkg" | Flag _ <- [projectConfigHcPkg shared]]
+    ++ nub
+      [ "with-" ++ program
+      | packageConfig <-
+          projectConfigAllPackages projectConfig
+            : projectConfigLocalPackages projectConfig
+            : Map.elems (getMapMappend (projectConfigSpecificPackage projectConfig))
+      , program <- Map.keys (getMapLast (packageConfigProgramPaths packageConfig))
+      ]
+  where
+    shared = projectConfigShared projectConfig
 
 -- | The plan in the encoding that the build backend reads, with the paths
 -- that cabal derives from the project's directory made relative to it.

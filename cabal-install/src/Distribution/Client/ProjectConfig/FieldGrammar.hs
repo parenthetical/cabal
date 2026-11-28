@@ -85,6 +85,7 @@ projectConfigSharedFieldGrammar source = do
   projectConfigIndexState <- monoidalField "index-state" L.projectConfigIndexState
   projectConfigStoreDir <- optionalFieldDefAla "store-dir" (alaFlag FilePathNT) L.projectConfigStoreDir mempty
   let projectConfigBuildBackend = mempty -- Only CABAL_BUILD_BACKEND sets it.
+      projectConfigBuildBackendCompilerDescription = mempty -- Only the backend sets it.
   projectConfigConstraints <-
     monoidalFieldAla "constraints" (alaList' FSep ProjectConstraints) L.projectConfigConstraints
       ^^^ (fmap . fmap) (\(userConstraint, _) -> (userConstraint, ConstraintSourceProjectConfig source))
