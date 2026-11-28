@@ -59,6 +59,10 @@ data BuildFlags = BuildFlags
   -- ^ Write the compiler calls for the Haskell modules of the components to
   -- this file instead of making them, a @GhcCall@ each, as
   -- @appendCommandToFile@ writes them. The build then stops before linking.
+  , buildHaskellModuleSpliceCommandsFile :: Flag FilePath
+  -- ^ With 'buildHaskellModuleCommandsFile', also write to this file the
+  -- calls with the compiler's own way added, for splices that the
+  -- component's extensions don't turn on.
   , buildHaskellModulesBuilt :: Flag Bool
   -- ^ Don't compile the Haskell modules; link the components from the
   -- objects already in the build directory.
@@ -109,6 +113,7 @@ defaultBuildFlags =
     , buildNumJobs = mempty
     , buildUseSemaphore = NoFlag
     , buildHaskellModuleCommandsFile = NoFlag
+    , buildHaskellModuleSpliceCommandsFile = NoFlag
     , buildHaskellModulesBuilt = NoFlag
     , buildExtraSourceCommandsFile = NoFlag
     , buildExtraSourcesBuilt = NoFlag
@@ -181,6 +186,16 @@ buildOptions progDb showOrParseArgs =
         )
         buildHaskellModuleCommandsFile
         (\v flags -> flags{buildHaskellModuleCommandsFile = v})
+        (reqArg' "FILE" Flag flagToList)
+    , option
+        []
+        ["write-haskell-module-splice-commands"]
+        ( "With --write-haskell-module-commands, also write to this file the "
+            ++ "calls for the components' ways with the compiler's own way, "
+            ++ "which splices need"
+        )
+        buildHaskellModuleSpliceCommandsFile
+        (\v flags -> flags{buildHaskellModuleSpliceCommandsFile = v})
         (reqArg' "FILE" Flag flagToList)
     , option
         []

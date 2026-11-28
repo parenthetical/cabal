@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module Distribution.Simple.GHC.Build where
 
@@ -9,8 +10,8 @@ import qualified Distribution.Compat.Graph as Graph
 
 import Distribution.PackageDescription as PD hiding (buildInfo)
 import Distribution.Simple.Build.Inputs
-import Distribution.Simple.Flag (Flag)
-import Distribution.Simple.Setup (ExtraSourcesAction (..), HaskellModulesAction (..), buildingWhatExtraSources, buildingWhatHaskellModules)
+import Distribution.Simple.Flag (Flag, pattern Flag)
+import Distribution.Simple.Setup (BuildFlags (buildHaskellModuleCommandsFile, buildHaskellModuleSpliceCommandsFile), ExtraSourcesAction (..), HaskellModulesAction (..), buildingWhatExtraSources, buildingWhatHaskellModules)
 import Distribution.Simple.GHC.Build.ExtraSources
 import Distribution.Simple.GHC.Build.Link
 import Distribution.Simple.GHC.Build.Modules
@@ -177,6 +178,23 @@ build numJobs verbHandles pkg_descr pbci = do
                 (Nothing, Just mainFile)
           Nothing -> (Nothing, Nothing)
   buildOpts <- buildHaskellModules numJobs ghcProg hsMainFile inputModules buildTargetDir finalModBuildWays verbHandles pbci
+  -- Splices can be on without Template Haskell in the component's
+  -- extensions, so also write the calls with the compiler's own way added.
+  case buildingWhat pbci of
+    BuildNormal flags
+      | Flag _ <- buildHaskellModuleCommandsFile flags
+      , Flag spliceCommandsFile <- buildHaskellModuleSpliceCommandsFile flags ->
+          void $
+            buildHaskellModules
+              numJobs
+              ghcProg
+              hsMainFile
+              inputModules
+              buildTargetDir
+              (wantedModBuildWays ++ [defaultGhcWay | defaultGhcWay `notElem` wantedModBuildWays])
+              verbHandles
+              pbci{buildingWhat = BuildNormal flags{buildHaskellModuleCommandsFile = Flag spliceCommandsFile}}
+    _ -> return ()
   let buildComponentExtraSources = buildAllExtraSources nonHsMainFile ghcProg buildTargetDir wantedWays verbHandles pbci
   case (buildingWhatHaskellModules (buildingWhat pbci), buildingWhatExtraSources (buildingWhat pbci)) of
     -- C sources can include the stub headers that compiling the modules

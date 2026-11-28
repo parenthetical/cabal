@@ -4333,6 +4333,7 @@ setupHsBuildFlags par_strat elab _ common =
             par_strat
           else mempty
     , buildHaskellModuleCommandsFile = mempty
+    , buildHaskellModuleSpliceCommandsFile = mempty
     , buildHaskellModulesBuilt = mempty
     , buildExtraSourceCommandsFile = mempty
     , buildExtraSourcesBuilt = mempty
