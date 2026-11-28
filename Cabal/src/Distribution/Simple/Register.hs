@@ -43,6 +43,7 @@ module Distribution.Simple.Register
   , absoluteInstalledPackageInfo
   , generalInstalledPackageInfo
   , libraryInstalledPackageInfo
+  , plannedInstalledPackageInfo
   ) where
 
 import Distribution.Compat.Prelude
@@ -621,6 +622,28 @@ libraryInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib comp platform with
 
 -- the compiler doesn't understand the dynamic-library-dirs field so we
 -- add the dyn directory to the "normal" list in the library-dirs field
+
+-- | The entry of a library that isn't built yet, so that its dependents
+-- can be built first. It keeps the extra-lib-dirs, which a dependent's
+-- hsc2hs links with.
+plannedInstalledPackageInfo
+  :: FilePath
+  -> InstallDirs FilePath
+  -> InstalledPackageInfo
+  -> InstalledPackageInfo
+plannedInstalledPackageInfo interfaceDir installDirs entry =
+  entry
+    { IPI.importDirs = [interfaceDir]
+    , IPI.libraryDirs = withoutOwnDirs (IPI.libraryDirs entry)
+    , IPI.libraryDirsStatic = withoutOwnDirs (IPI.libraryDirsStatic entry)
+    , IPI.libraryDynDirs = withoutOwnDirs (IPI.libraryDynDirs entry)
+    , IPI.libraryBytecodeDirs = []
+    , IPI.hsLibraries = []
+    , IPI.haddockInterfaces = []
+    , IPI.haddockHTMLs = []
+    }
+  where
+    withoutOwnDirs = filter (`notElem` [libdir installDirs, dynlibdir installDirs])
 
 -- | Construct 'InstalledPackageInfo' for a library that is in place in the
 -- build tree.
