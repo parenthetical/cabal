@@ -42,6 +42,7 @@ module Distribution.Simple.Register
   , inplaceInstalledPackageInfo
   , absoluteInstalledPackageInfo
   , generalInstalledPackageInfo
+  , libraryInstalledPackageInfo
   ) where
 
 import Distribution.Compat.Prelude
@@ -488,7 +489,26 @@ generalInstalledPackageInfo
   -> ComponentLocalBuildInfo
   -> InstallDirs FilePath
   -> InstalledPackageInfo
-generalInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib lbi clbi installDirs =
+generalInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib lbi =
+  libraryInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib (compiler lbi) (hostPlatform lbi) (withBytecodeLib lbi)
+
+-- | 'generalInstalledPackageInfo' without a 'LocalBuildInfo', for build
+-- tools that plan a library's registration before configuring it.
+libraryInstalledPackageInfo
+  :: ([FilePath] -> [FilePath])
+  -- ^ Translate relative include dir paths to
+  -- absolute paths.
+  -> PackageDescription
+  -> AbiHash
+  -> Library
+  -> Compiler
+  -> Platform
+  -> Bool
+  -- ^ Whether a bytecode library is built.
+  -> ComponentLocalBuildInfo
+  -> InstallDirs FilePath
+  -> InstalledPackageInfo
+libraryInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib comp platform withBytecode clbi installDirs =
   IPI.InstalledPackageInfo
     { IPI.sourcePackageId = packageId pkg
     , IPI.installedUnitId = componentUnitId clbi
@@ -525,7 +545,7 @@ generalInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib lbi clbi installDi
     , IPI.libraryDirsStatic = libdirsStatic
     , IPI.libraryDynDirs = dynlibdirs
     , IPI.libraryBytecodeDirs =
-        [bytecodelibdir installDirs | hasLibrary && withBytecodeLib lbi]
+        [bytecodelibdir installDirs | hasLibrary && withBytecode]
     , IPI.dataDir = datadir installDirs
     , IPI.hsLibraries =
         [T.pack (getHSLibraryName (componentUnitId clbi)) | hasLibrary]
@@ -551,7 +571,7 @@ generalInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib lbi clbi installDi
     , IPI.libVisibility = libVisibility lib
     }
   where
-    ghc84 = case compilerId $ compiler lbi of
+    ghc84 = case compilerId comp of
       CompilerId GHC v -> v >= mkVersion [8, 4]
       _ -> False
 
@@ -561,7 +581,6 @@ generalInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib lbi clbi installDi
     depends = ordNub $ map fst (componentPackageDeps clbi)
     (absinc, relinc) = partition isAbsolute (map getSymbolicPath $ includeDirs bi)
     hasModules = not $ null (allLibModules lib clbi)
-    comp = compiler lbi
     hasLibrary =
       ( hasModules
           || not (null (cSources bi))
@@ -571,7 +590,7 @@ generalInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib lbi clbi installDi
           || (not (null (jsSources bi)) && hasJsSupport)
       )
         && not (componentIsIndefinite clbi)
-    hasJsSupport = case hostPlatform lbi of
+    hasJsSupport = case platform of
       Platform JavaScript _ -> True
       _ -> False
     extraLibDirs' = map getSymbolicPath $ extraLibDirs bi

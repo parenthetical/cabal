@@ -64,6 +64,7 @@ module Distribution.Simple.Configure
   , buildOptionsAdjustmentWarnings
   , adjustBuildOptionsAndWarn
   , ccLdOptionsBuildInfo
+  , addExtraIncludeLibDirsFromConfigFlags
   , checkForeignDeps
   , interpretPackageDbFlags
   , ConfigStateFileError (..)
