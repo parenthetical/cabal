@@ -211,9 +211,8 @@ listbinAction flags args globalFlags = do
         -- here and in PlanOutput,
         -- use binDirectoryFor?
         bin_file' s
-          | isInplaceBuildStyle (elabBuildStyle elab)
-          , Just inplaceUnitsDirectory <- pkgConfigBuildBackendInplaceUnitsDirectory elaboratedSharedConfig =
-              buildBackendBinDirectory inplaceUnitsDirectory elab </> prettyShow s <.> exeExtension plat
+          | Just binDirectory <- buildBackendBinDirectory elaboratedSharedConfig elab =
+              binDirectory </> prettyShow s <.> exeExtension plat
           | isInplaceBuildStyle (elabBuildStyle elab) =
               dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
           | otherwise =

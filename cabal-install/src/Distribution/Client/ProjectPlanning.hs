@@ -2734,8 +2734,7 @@ binDirectories layout config package = case elabBuildStyle package of
   _ | noExecutables -> []
   BuildAndInstall -> [installedBinDirectory config package]
   BuildInplaceOnly{}
-    | Just inplaceUnitsDirectory <- pkgConfigBuildBackendInplaceUnitsDirectory config ->
-        [buildBackendBinDirectory inplaceUnitsDirectory package]
+    | Just binDirectory <- buildBackendBinDirectory config package -> [binDirectory]
   BuildInplaceOnly{} -> map (root </>) $ case elabPkgOrComp package of
     ElabComponent comp -> case compSolverName comp of
       CD.ComponentExe n -> [prettyShow n]
@@ -4222,9 +4221,7 @@ setupHsTestFlags elab@(ElaboratedConfiguredPackage{..}) sharedConfig common =
 -- | A build backend's test suites and benchmarks are in its output, not in
 -- the build directory.
 buildBackendExecutableDirectory :: ElaboratedConfiguredPackage -> ElaboratedSharedConfig -> Flag FilePath
-buildBackendExecutableDirectory elab sharedConfig = case pkgConfigBuildBackendInplaceUnitsDirectory sharedConfig of
-  Just inplaceUnitsDirectory | isInplaceBuildStyle (elabBuildStyle elab) -> toFlag (buildBackendBinDirectory inplaceUnitsDirectory elab)
-  _ -> NoFlag
+buildBackendExecutableDirectory elab sharedConfig = maybeToFlag (buildBackendBinDirectory sharedConfig elab)
 
 setupHsTestArgs :: ElaboratedConfiguredPackage -> [String]
 -- TODO: Does the issue #3335 affects test as well
@@ -4545,14 +4542,13 @@ binDirectoryFor
 binDirectoryFor layout config package exe = case elabBuildStyle package of
   BuildAndInstall -> installedBinDirectory config package
   BuildInplaceOnly{}
-    | Just inplaceUnitsDirectory <- pkgConfigBuildBackendInplaceUnitsDirectory config ->
-        buildBackendBinDirectory inplaceUnitsDirectory package
+    | Just binDirectory <- buildBackendBinDirectory config package -> binDirectory
     | otherwise -> inplaceBinRoot layout config package </> exe
 
 -- | The directory with the executables of a unit that a build backend
--- built in place.
-buildBackendBinDirectory :: FilePath -> ElaboratedConfiguredPackage -> FilePath
-buildBackendBinDirectory inplaceUnitsDirectory package = inplaceUnitsDirectory </> prettyShow (elabUnitId package) </> "bin"
+-- built in place, when not cabal's own.
+buildBackendBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
+buildBackendBinDirectory config package = (</> "bin") <$> buildBackendInplaceUnitDirectory config package
 
 -- | Like 'binDirectoryFor', but 'Nothing' for a package that is installed
 -- to a store when the plan is made without one.

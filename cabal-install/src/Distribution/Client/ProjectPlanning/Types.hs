@@ -22,6 +22,7 @@ module Distribution.Client.ProjectPlanning.Types
   , elabSetupDependencies
   , elabPkgConfigDependencies
   , elabInplaceDependencyBuildCacheFiles
+  , buildBackendInplaceUnitDirectory
   , packageCacheFileName
   , elabRequiresRegistration
   , elabPackageDBStack
@@ -766,6 +767,15 @@ elabInplaceDependencyBuildCacheFiles layout sconf plan root_elab =
 -- | The name of one of a package's cache files.
 packageCacheFileName :: ElaboratedSharedConfig -> String -> String
 packageCacheFileName shared = buildBackendCacheFileName (pkgConfigBuildBackend shared)
+
+-- | Where the backend put the installed files of a unit that is built in
+-- place, when not in the unit's build directory, where cabal's own phases
+-- leave them. A unit installed in the store is in the store either way.
+buildBackendInplaceUnitDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
+buildBackendInplaceUnitDirectory shared elab
+  | isInplaceBuildStyle (elabBuildStyle elab) =
+      (</> prettyShow (elabUnitId elab)) <$> pkgConfigBuildBackendInplaceUnitsDirectory shared
+  | otherwise = Nothing
 
 -- | Some extra metadata associated with an
 -- 'ElaboratedConfiguredPackage' which indicates that the "package"
