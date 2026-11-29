@@ -18,7 +18,7 @@ import Prelude ()
 
 import Distribution.Client.BuildBackend.Host (configureHostCompiler, getPkgConfigDb)
 import Distribution.Client.BuildBackend.Types
-import Distribution.Client.DistDirLayout (DistDirLayout (..), StoreDirLayout)
+import Distribution.Client.DistDirLayout (DistDirLayout (..))
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( BuildBackendEnvironment
   , configureProgramBackendCompiler
@@ -40,7 +40,6 @@ import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb)
 import Distribution.System (Platform)
 
 import Control.Monad.IO.Class (liftIO)
-import qualified Data.Map as Map
 
 -- | The project's backend: the host backend unless CABAL_BUILD_BACKEND
 -- names a program.

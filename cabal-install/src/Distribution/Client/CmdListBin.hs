@@ -35,8 +35,8 @@ import Distribution.Client.NixStyleOptions
   )
 import Distribution.Client.ProjectOrchestration hiding (distDirLayout, targetsMap)
 import qualified Distribution.Client.ProjectOrchestration as Orchestration (distDirLayout, targetsMap)
-import Distribution.Client.ProjectPlanning (buildBackendBinDirectory)
 import Distribution.Client.ProjectPlanning.Types
+import Distribution.Client.ProjectConfig.Types (ProjectConfig (..))
 import Distribution.Client.ScriptUtils
   ( AcceptNoTargets (..)
   , TargetContext (..)
@@ -145,6 +145,18 @@ listbinAction flags args globalFlags = do
 
     printPlan verbosity baseCtx buildCtx
 
+    let backend = buildBackendOperations (projectBuildBackend (projectConfigShared (projectConfig baseCtx)))
+    when (buildBackendExecutablePathsNeedBuild backend) $ do
+      (buildOutcomes, buildResult) <- runProjectBuildPhaseWithResult verbosity baseCtx buildCtx
+      runProjectPostBuildPhase verbosity baseCtx buildCtx buildOutcomes
+      elab <- case Map.lookup selectedUnitId (IP.toMap (elaboratedPlanToExecute buildCtx)) of
+        Just (IP.Configured elab) -> return elab
+        Just (IP.Installed elab) -> return elab
+        _ -> dieWithException verbosity NoOrMultipleTargetsGiven
+      executable <- buildBackendExecutable backend verbosity buildResult (Orchestration.distDirLayout baseCtx) (elaboratedShared buildCtx) elab selectedComponent
+      putStr $ withOutputMarker (verbosityFlags verbosity) $ executable ++ "\n"
+      exitSuccess
+
     binfiles <- case Map.lookup selectedUnitId $ IP.toMap (elaboratedPlanOriginal buildCtx) of
       Nothing -> dieWithException verbosity NoOrMultipleTargetsGiven
       Just gpp ->
@@ -211,8 +223,6 @@ listbinAction flags args globalFlags = do
         -- here and in PlanOutput,
         -- use binDirectoryFor?
         bin_file' s
-          | Just binDirectory <- buildBackendBinDirectory elaboratedSharedConfig elab =
-              binDirectory </> prettyShow s <.> exeExtension plat
           | isInplaceBuildStyle (elabBuildStyle elab) =
               dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
           | otherwise =

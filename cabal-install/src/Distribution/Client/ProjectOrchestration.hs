@@ -92,6 +92,11 @@ module Distribution.Client.ProjectOrchestration
 
     -- * Build phase: now do it.
   , runProjectBuildPhase
+  , runProjectBuildPhaseWithResult
+  , BuildBackendResult
+  , BuildBackendOperations (..)
+  , buildBackendOperations
+  , projectBuildBackend
 
     -- * Post build actions
   , runProjectPostBuildPhase
@@ -117,7 +122,7 @@ import Distribution.Client.BuildBackend
   , buildBackendStoreDirectory
   , projectBuildBackend
   )
-import Distribution.Client.BuildBackend.Operations (BuildBackendOperations (..), buildBackendOperations)
+import Distribution.Client.BuildBackend.Operations (BuildBackendOperations (..), BuildBackendResult, buildBackendOperations, projectBuildBackendResultWithoutBuilding)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectPlanOutput
 import Distribution.Client.ProjectPlanning hiding
@@ -476,15 +481,25 @@ runProjectBuildPhase
   -> ProjectBaseContext
   -> ProjectBuildContext
   -> IO BuildOutcomes
-runProjectBuildPhase _ ProjectBaseContext{buildSettings} _
+runProjectBuildPhase verbosity baseCtx buildCtx =
+  fst <$> runProjectBuildPhaseWithResult verbosity baseCtx buildCtx
+
+-- | 'runProjectBuildPhase', and the result that the build backend's other
+-- operations take.
+runProjectBuildPhaseWithResult
+  :: Verbosity
+  -> ProjectBaseContext
+  -> ProjectBuildContext
+  -> IO (BuildOutcomes, BuildBackendResult)
+runProjectBuildPhaseWithResult _ ProjectBaseContext{buildSettings, distDirLayout, projectConfig} _
   | buildSettingDryRun buildSettings =
-      return Map.empty
-runProjectBuildPhase
+      return (Map.empty, projectBuildBackendResultWithoutBuilding (projectBuildBackend (projectConfigShared projectConfig)) distDirLayout)
+runProjectBuildPhaseWithResult
   verbosity
   ProjectBaseContext{..}
   ProjectBuildContext{..} = do
-    Map.union (previousBuildOutcomes pkgsBuildStatus)
-      <$> buildBackendBuild
+    (outcomes, result) <-
+      buildBackendBuild
         (buildBackendOperations (projectBuildBackend (projectConfigShared projectConfig)))
         verbosity
         projectConfig
@@ -494,6 +509,7 @@ runProjectBuildPhase
         elaboratedShared
         pkgsBuildStatus
         buildSettings
+    return (Map.union (previousBuildOutcomes pkgsBuildStatus) outcomes, result)
     where
       previousBuildOutcomes :: BuildStatusMap -> BuildOutcomes
       previousBuildOutcomes =

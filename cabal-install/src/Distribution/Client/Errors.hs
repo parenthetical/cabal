@@ -190,6 +190,7 @@ data CabalInstallException
   | BuildBackendUnreadableLine FilePath String
   | BuildBackendUnreadableAnswer FilePath String
   | BuildBackendChoosesPrograms FilePath [String]
+  | BuildBackendMissingExecutable FilePath FilePath
   deriving (Show)
 
 exceptionCodeCabalInstall :: CabalInstallException -> Int
@@ -351,6 +352,7 @@ exceptionCodeCabalInstall e = case e of
   BuildBackendUnreadableLine{} -> 7170
   BuildBackendUnreadableAnswer{} -> 7172
   BuildBackendChoosesPrograms{} -> 7171
+  BuildBackendMissingExecutable{} -> 7173
 
 exceptionMessageCabalInstall :: CabalInstallException -> String
 exceptionMessageCabalInstall e = case e of
@@ -900,6 +902,8 @@ exceptionMessageCabalInstall e = case e of
       ++ " chooses the compiler and the programs, so cabal doesn't take "
       ++ intercalate ", " options
       ++ ". Remove them from the command line and the project's configuration."
+  BuildBackendMissingExecutable backend executable ->
+    "The build of the build backend " ++ backend ++ " doesn't have " ++ executable ++ "."
   ProjectConfigNoPackages configPath ->
     concat
       [ "The project config '"

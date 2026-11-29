@@ -138,7 +138,6 @@ import System.Directory
 import System.FilePath
   ( isPathSeparator
   , isValid
-  , (</>)
   )
 
 runCommand :: CommandUI (NixStyleFlags ())
@@ -260,7 +259,7 @@ runAction flags targetAndArgs globalFlags = do
 
     printPlan verbosity baseCtx buildCtx
 
-    buildOutcomes <- runProjectBuildPhase verbosity baseCtx buildCtx
+    (buildOutcomes, buildResult) <- runProjectBuildPhaseWithResult verbosity baseCtx buildCtx
     runProjectPostBuildPhase verbosity baseCtx buildCtx buildOutcomes
 
     let elaboratedPlan = elaboratedPlanToExecute buildCtx
@@ -296,18 +295,18 @@ runAction flags targetAndArgs globalFlags = do
         dieWithException verbosity $
           MultipleMatchingExecutables exeName (fmap (\p -> " - in package " ++ prettyShow (elabUnitId p)) elabPkgs)
 
-    let defaultExePath =
-          binDirectoryFor
-            (distDirLayout baseCtx)
-            (elaboratedShared buildCtx)
-            pkg
-            exeName
-            </> exeName
-        exePath = fromMaybe defaultExePath (movedExePath selectedComponent (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg)
-
     let dryRun =
           buildSettingDryRun (buildSettings baseCtx)
             || buildSettingOnlyDownload (buildSettings baseCtx)
+        backendExecutable =
+          buildBackendExecutable
+            (buildBackendOperations (projectBuildBackend (projectConfigShared (projectConfig baseCtx))))
+            verbosity
+            buildResult
+            (distDirLayout baseCtx)
+            (elaboratedShared buildCtx)
+            pkg
+            selectedComponent
 
     let
       -- HACK alert: when doing a per-package build (e.g. with a Custom setup),
@@ -341,7 +340,8 @@ runAction flags targetAndArgs globalFlags = do
 
     if dryRun
       then notice verbosity "Running of executable suppressed by flag(s)"
-      else
+      else do
+        exePath <- maybe backendExecutable return (movedExePath selectedComponent (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg)
         runProgramInvocation
           verbosity
           emptyProgramInvocation

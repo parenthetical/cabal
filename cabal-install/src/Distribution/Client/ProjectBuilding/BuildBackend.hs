@@ -120,10 +120,18 @@ buildUnitsWithBackend
 buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
   | Map.null unitDirectories = return Map.empty
   | otherwise = do
+      createDirectoryIfMissingVerbose verbosity True (takeDirectory (distBuildBackendResultLink distDirLayout))
       createDirectoryIfMissingVerbose verbosity True (distBuildBackendInplaceUnitsDirectory distDirLayout)
       createDirectoryIfMissingVerbose verbosity True (storeDirectory storeDirLayout (pkgConfigCompiler shared))
       let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
-          request = BuildUnitsRequest requestPlan requestShared (Map.toList unitDirectories)
+          request =
+            BuildUnitsRequest
+              { buildUnitsPlan = requestPlan
+              , buildUnitsSharedConfig = requestShared
+              , buildUnitsResultUnits = resultUnits
+              , buildUnitsResultLink = distBuildBackendResultLink distDirLayout
+              , buildUnitsInstalledFilesLinks = Map.toList unitDirectories
+              }
           backendProcess =
             (proc backend ["build-units"])
               { Process.cwd = Just (distProjectRootDirectory distDirLayout)
@@ -149,6 +157,14 @@ buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
         , null (elabReplTarget elab)
         , null (elabHaddockTargets elab)
         ]
+    -- The result has the units that are up to date too, so that it is
+    -- the only place that a later command looks for them.
+    resultUnits =
+      [ elabUnitId elab
+      | elab <- [elab | InstallPlan.Configured elab <- InstallPlan.toList plan] ++ [elab | InstallPlan.Installed elab <- InstallPlan.toList plan]
+      , null (elabReplTarget elab)
+      , null (elabHaddockTargets elab)
+      ]
 
 -- | What @PROGRAM pkg-config-modules@ prints: the pkg-config modules
 -- that the build backend provides, and the files whose change changes
@@ -250,11 +266,14 @@ buildBackendProgramChoices projectConfig =
     shared = projectConfigShared projectConfig
 
 -- | What cabal writes to the standard input of @PROGRAM build-units@: the
--- plan, and the units to build with the path at which to link each one's
--- installed files.
+-- plan, the units that the build's result has, the link that keeps the
+-- result, and the path at which to link each built unit's installed
+-- files.
 data BuildUnitsRequest = BuildUnitsRequest
   { buildUnitsPlan :: ElaboratedInstallPlan
   , buildUnitsSharedConfig :: ElaboratedSharedConfig
+  , buildUnitsResultUnits :: [UnitId]
+  , buildUnitsResultLink :: FilePath
   , buildUnitsInstalledFilesLinks :: [(UnitId, FilePath)]
   }
   deriving (Generic)
