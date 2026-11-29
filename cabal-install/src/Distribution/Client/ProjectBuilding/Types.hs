@@ -73,6 +73,8 @@ data BuildStatus
     --   So this package can be put into the 'InstallPlan.Installed' state
     --   and it does not need to be built.
     BuildStatusUpToDate BuildResult
+  | -- | The build backend program builds the package if it's out of date.
+    BuildStatusBuildBackend
 
 -- | Which 'BuildStatus' values indicate we'll have to do some build work of
 -- some sort. In particular we use this as part of checking if any of a
@@ -91,6 +93,7 @@ buildStatusToString BuildStatusDownload = "BuildStatusDownload"
 buildStatusToString (BuildStatusUnpack fp) = "BuildStatusUnpack " ++ show fp
 buildStatusToString (BuildStatusRebuild fp _) = "BuildStatusRebuild " ++ show fp
 buildStatusToString (BuildStatusUpToDate _) = "BuildStatusUpToDate"
+buildStatusToString BuildStatusBuildBackend = "BuildStatusBuildBackend"
 
 -- | For a package that is going to be built or rebuilt, the state it's in now.
 --

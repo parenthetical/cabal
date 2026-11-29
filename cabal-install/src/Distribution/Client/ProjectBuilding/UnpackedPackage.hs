@@ -16,6 +16,7 @@
 module Distribution.Client.ProjectBuilding.UnpackedPackage
   ( buildInplaceUnpackedPackage
   , buildAndInstallUnpackedPackage
+  , runBuildBackendUnitTargets
 
     -- ** Auxiliary definitions
   , buildAndRegisterUnpackedPackage
@@ -29,12 +30,11 @@ module Distribution.Client.ProjectBuilding.UnpackedPackage
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
-import Distribution.Client.BuildBackend (buildBackendConfiguresInBuildDirectory, buildBackendUnitEnvironment)
+import qualified Distribution.Client.IndexUtils as IndexUtils
 import Distribution.Client.PackageHash (renderPackageHashInputs)
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( BuildBackendEnvironment (..)
   , noBuildBackendEnvironment
-  , readBuildBackendRegistrations
   , withBuildBackendDirectories
   )
 import Distribution.Client.ProjectBuilding.Types
@@ -84,6 +84,7 @@ import Distribution.Simple.BuildPaths (haddockDirName)
 import Distribution.Simple.Command (CommandUI)
 import Distribution.Simple.Compiler
   ( PackageDBStackCWD
+  , PackageDBX (SpecificPackageDB)
   , coercePackageDBStack
   )
 import qualified Distribution.Simple.Configure as Cabal
@@ -118,7 +119,7 @@ import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS.Char8
 import qualified Data.List.NonEmpty as NE
 
-import Control.Concurrent.STM (TVar, atomically, modifyTVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar, newTVarIO)
 import Control.Exception (ErrorCall, Handler (..), SomeAsyncException, assert, catches, onException)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import GHC.Clock (getMonotonicTime)
@@ -186,6 +187,7 @@ buildAndRegisterUnpackedPackage
   -> TVar InstalledPackageIndex
   -- ^ Running 'InstalledPackageIndex', updated as @cabal-install@ registers
   -- packages
+  -> BuildBackendEnvironment
   -> SymbolicPath CWD (Dir Pkg)
   -> SymbolicPath Pkg (Dir Dist)
   -> Maybe FilePath
@@ -210,6 +212,7 @@ buildAndRegisterUnpackedPackage
   plan
   rpkg@(ReadyPackage pkg)
   ipiTVar
+  backendEnvironment
   srcdir
   builddir
   mlogFile
@@ -218,11 +221,7 @@ buildAndRegisterUnpackedPackage
     mbLBI <-
       timedDelegate $
         PBConfigurePhase $
-          annotateFailure mlogFile ConfigureFailed $ do
-            -- The backend provides the C libraries, so configure has to
-            -- run in its environment.
-            backendEnvironment <-
-              buildBackendUnitEnvironment (pkgConfigBuildBackend pkgshared) verbosity distDirLayout plan pkgshared (elabUnitId pkg)
+          annotateFailure mlogFile ConfigureFailed $
             setupWithBackendEnvironment
               backendEnvironment
               configureCommand
@@ -481,20 +480,20 @@ buildAndRegisterUnpackedPackage
         -> (Version -> [String])
         -> SetupRunnerArgs setupSpec
         -> IO (SetupRunnerRes setupSpec)
-      setupWithBackendEnvironment backendEnvironment cmd getCommonFlags flags args wrapperArgs =
+      setupWithBackendEnvironment setupEnvironment cmd getCommonFlags flags args wrapperArgs =
         withLogging $ \mLogFileHandle ->
           setupWrapper
             (setVerbosityHandles mLogFileHandle verbosity)
             scriptOptions
               { useLoggingHandle = mLogFileHandle
               , useExtraPathEnv =
-                  buildBackendProgramDirectories backendEnvironment
+                  buildBackendProgramDirectories setupEnvironment
                     ++ useExtraPathEnv scriptOptions
               , useExtraEnvOverrides =
                   dataDirsEnvironmentForPlan
                     distDirLayout
                     plan
-                    ++ [(name, Just value) | (name, value) <- buildBackendVariables backendEnvironment]
+                    ++ [(name, Just value) | (name, value) <- buildBackendVariables setupEnvironment]
               }
             (Just (elabPkgDescription pkg))
             cmd
@@ -563,10 +562,6 @@ buildInplaceUnpackedPackage
   -> ElaboratedReadyPackage
   -> TVar InstalledPackageIndex
   -> BuildStatusRebuild
-  -> Maybe FilePath
-  -- ^ The unit's installed files, when a build backend built it. Then
-  -- the unit is configured only to run its tests or benchmarks, and its
-  -- library is registered from the backend's package database entry.
   -> SymbolicPath CWD (Dir Pkg)
   -> SymbolicPath Pkg (Dir Dist)
   -> IO BuildResult
@@ -583,14 +578,11 @@ buildInplaceUnpackedPackage
   cacheLock
   pkgshared@ElaboratedSharedConfig
     { pkgConfigPlatform = Platform _ os
-    , pkgConfigCompiler = compiler
-    , pkgConfigCompilerProgs = progdb
     }
   plan
   rpkg@(ReadyPackage pkg)
   ipiTVar
   buildStatus
-  backendInstalledFiles
   srcdir
   builddir = do
     -- TODO: [code cleanup] there is duplication between the
@@ -614,23 +606,18 @@ buildInplaceUnpackedPackage
         plan
         rpkg
         ipiTVar
+        noBuildBackendEnvironment
         srcdir
         builddir
         Nothing -- no log file for inplace builds!
         $ \case
-          PBConfigurePhase{runConfigure}
-            | isJust backendInstalledFiles ->
-                configureForBackendUnit runConfigure
-            | otherwise ->
+          PBConfigurePhase{runConfigure} ->
                 whenReconfigure $ do
                   mbLBI <- runConfigure
                   invalidatePackageRegFileMonitor packageFileMonitor
                   updatePackageConfigFileMonitor packageFileMonitor (getSymbolicPath srcdir) pkg
                   return mbLBI
-          PBBuildPhase{runBuild}
-            | isJust backendInstalledFiles ->
-                whenRebuild $ withFileMonitor (return [])
-            | otherwise ->
+          PBBuildPhase{runBuild} ->
                 whenRebuild $ withFileMonitor runBuild
           PBReplPhase{runRepl} ->
             withFileMonitor runRepl
@@ -668,12 +655,10 @@ buildInplaceUnpackedPackage
               mipkg <-
                 if elabRequiresRegistration pkg
                   then do
-                    ipkg <- case backendInstalledFiles of
-                      Just installedFiles -> registerBuildBackendLibrary installedFiles
-                      Nothing ->
-                        runRegister
-                          (elabPackageDBStack pkgshared pkg)
-                          Cabal.defaultRegisterOptions
+                    ipkg <-
+                      runRegister
+                        (elabPackageDBStack pkgshared pkg)
+                        Cabal.defaultRegisterOptions
                     -- Keep the per-project running InstalledPackageIndex up to date.
                     -- See (ProjIPI2) from Note [Per-project InstalledPackageIndex]
                     -- in Distribution.Client.ProjectBuilding.
@@ -743,39 +728,6 @@ buildInplaceUnpackedPackage
           (monitors ++ monitors' ++ dep_monitors)
           buildResult
 
-      -- A build backend's unit is configured only for running its tests
-      -- or benchmarks, which read the configuration.
-      configureForBackendUnit :: IO (Maybe Cabal.LocalBuildInfo) -> IO (Maybe Cabal.LocalBuildInfo)
-      configureForBackendUnit configure = do
-        mbLBI <-
-          if null (elabTestTargets pkg) && null (elabBenchTargets pkg)
-            then return Nothing
-            else configure
-        case buildStatus of
-          BuildStatusConfigure _ -> do
-            invalidatePackageRegFileMonitor packageFileMonitor
-            updatePackageConfigFileMonitor packageFileMonitor (getSymbolicPath srcdir) pkg
-          _ -> return ()
-        return mbLBI
-
-      registerBuildBackendLibrary :: FilePath -> IO InstalledPackageInfo
-      registerBuildBackendLibrary installedFiles =
-        annotateFailureNoLog InstallFailed $ do
-          registrations <- readBuildBackendRegistrations installedFiles
-          for_ registrations $ \registration ->
-            criticalSection registerLock $
-              Cabal.registerPackage
-                verbosity
-                compiler
-                progdb
-                Nothing
-                (coercePackageDBStack (elabPackageDBStack pkgshared pkg))
-                registration
-                Cabal.defaultRegisterOptions
-          case filter ((== installedUnitId rpkg) . Installed.installedUnitId) registrations of
-            registration : _ -> return registration
-            [] -> fail $ installedFiles ++ " doesn't have a package database entry for " ++ prettyShow (installedUnitId rpkg)
-
       whenReconfigure :: IO (Maybe Cabal.LocalBuildInfo) -> IO (Maybe Cabal.LocalBuildInfo)
       whenReconfigure configure_action =
         case buildStatus of
@@ -790,8 +742,6 @@ buildInplaceUnpackedPackage
               -- version of cabal-install). We can't use it at all, so we must
               -- re-configure.
               Left Cabal.ConfigStateFileBadVersion{} -> configure_action
-              Left Cabal.ConfigStateFileMissing{}
-                | not (buildBackendConfiguresInBuildDirectory (pkgConfigBuildBackend pkgshared)) -> configure_action
               -- Other errors reflect genuine problems: re-throw them.
               Left err -> throwIO err
               Right lbi_wo_programs -> do
@@ -821,16 +771,74 @@ buildInplaceUnpackedPackage
           -- No need to update ipiTVar: the InstalledPackageInfo for this package
           -- was picked up at startup.
           -- See Note [Per-project InstalledPackageIndex] in Distribution.Client.ProjectBuilding.
-          -- A build backend's new build is in a new place, so its library is
-          -- registered again.
-          BuildStatusBuild (Just _) _
-            | isNothing backendInstalledFiles ->
+          BuildStatusBuild (Just _) _ ->
             info verbosity "whenReRegister: previously registered"
           -- There is nothing to register
           _
             | null (elabBuildTargets pkg) ->
                 info verbosity "whenReRegister: nothing to register"
             | otherwise -> action
+
+-- | Run the tests, benchmarks, repl or haddock of a unit that a program
+-- backend built. They read the unit's configuration, so cabal configures
+-- it first, against the package database of the backend's environment.
+-- Nothing is built or registered on the host.
+runBuildBackendUnitTargets
+  :: Verbosity
+  -> DistDirLayout
+  -> BuildTimeSettings
+  -> ElaboratedSharedConfig
+  -> ElaboratedInstallPlan
+  -> ElaboratedReadyPackage
+  -> BuildBackendEnvironment
+  -> SymbolicPath CWD (Dir Pkg)
+  -> SymbolicPath Pkg (Dir Dist)
+  -> IO BuildResult
+runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpkg@(ReadyPackage pkg) environment srcdir builddir = do
+  createDirectoryIfMissingVerbose verbosity True $ interpretSymbolicPath (Just srcdir) builddir
+  registerLock <- newLock
+  cacheLock <- newLock
+  let sharedWithBackendPackageDatabase = case buildBackendPackageDatabase environment of
+        Just database -> shared{pkgConfigInplacePackageDB = SpecificPackageDB database}
+        Nothing -> shared
+  installedPackages <-
+    IndexUtils.getInstalledPackages
+      verbosity
+      (pkgConfigCompiler sharedWithBackendPackageDatabase)
+      (elabPackageDBStack sharedWithBackendPackageDatabase pkg)
+      (pkgConfigCompilerProgs sharedWithBackendPackageDatabase)
+  ipiTVar <- newTVarIO installedPackages
+  deferredBenchmark <-
+    buildAndRegisterUnpackedPackage
+      verbosity
+      distDirLayout
+      Nothing
+      buildSettings
+      registerLock
+      cacheLock
+      sharedWithBackendPackageDatabase
+      plan
+      rpkg
+      ipiTVar
+      environment
+      srcdir
+      builddir
+      Nothing
+      $ \case
+        PBConfigurePhase{runConfigure} -> runConfigure
+        PBBuildPhase{} -> return ()
+        PBHaddockPhase{runHaddock} -> void runHaddock
+        PBReplPhase{runRepl} -> void runRepl
+        PBInstallPhase{} -> return ()
+        PBTestPhase{runTest} -> runTest
+        PBBenchPhase{runBench} -> runBench
+  return
+    BuildResult
+      { buildResultDocs = DocsNotTried
+      , buildResultTests = TestsNotTried
+      , buildResultLogFile = Nothing
+      , buildResultBenchmark = deferredBenchmark
+      }
 
 --------------------------------------------------------------------------------
 
@@ -904,6 +912,7 @@ buildAndInstallUnpackedPackage
         plan
         rpkg
         ipiTVar
+        noBuildBackendEnvironment
         srcdir
         builddir
         mlogFile

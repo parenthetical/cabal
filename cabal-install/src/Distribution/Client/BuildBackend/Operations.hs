@@ -17,15 +17,23 @@ import Prelude ()
 
 import Distribution.Client.BuildBackend.Types (BuildBackend (..))
 import Distribution.Client.DistDirLayout (DistDirLayout (..), StoreDirLayout)
-import Distribution.Client.ProjectBuilding (rebuildTargets)
-import Distribution.Client.ProjectBuilding.BuildBackend (buildUnitsWithBackend)
-import Distribution.Client.ProjectBuilding.Types (BuildOutcomes, BuildStatusMap)
+import Distribution.Client.Errors (CabalInstallException (BuildBackendMissingExecutable))
+import qualified Distribution.Client.InstallPlan as InstallPlan
+import qualified Distribution.Compat.Graph as Graph
+import Distribution.Client.ProjectBuilding (rebuildTargets, rebuildTargetsDryRun, runBuildBackendTargets)
+import Distribution.Client.ProjectBuilding.BuildBackend
+  ( BuildBackendEnvironment
+  , buildUnitsWithBackend
+  , noBuildBackendEnvironment
+  , readBuildBackendUnitEnvironment
+  )
+import Distribution.Client.ProjectBuilding.Types (BuildOutcomes, BuildStatus (..), BuildStatusMap)
 import Distribution.Client.ProjectConfig.Types (BuildTimeSettings (..), ProjectConfig)
 import Distribution.Client.ProjectPlanning (binDirectoryFor)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
+import Distribution.Package (UnitId)
 import Distribution.Simple.BuildPaths (exeExtension)
 import Distribution.Simple.Utils (dieWithException)
-import Distribution.Client.Errors (CabalInstallException (BuildBackendMissingExecutable))
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
 import qualified Data.Map as Map
@@ -47,7 +55,14 @@ projectBuildBackendResultWithoutBuilding (ProgramBuildBackend _) distDirLayout =
   ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout)
 
 data BuildBackendOperations = BuildBackendOperations
-  { buildBackendBuild
+  { buildBackendStatus
+      :: DistDirLayout
+      -> ElaboratedSharedConfig
+      -> ElaboratedInstallPlan
+      -> IO BuildStatusMap
+  -- ^ What building the plan would do, for the dry run and the list of
+  -- units that cabal prints before building.
+  , buildBackendBuild
       :: Verbosity
       -> ProjectConfig
       -> DistDirLayout
@@ -57,7 +72,18 @@ data BuildBackendOperations = BuildBackendOperations
       -> BuildStatusMap
       -> BuildTimeSettings
       -> IO (BuildOutcomes, BuildBackendResult)
-  -- ^ Build the plan's units that aren't up to date.
+  -- ^ Build the plan's units that aren't up to date, and run their tests,
+  -- benchmarks, repl and haddock.
+  , buildBackendEnvironment
+      :: Verbosity
+      -> BuildBackendResult
+      -> DistDirLayout
+      -> ElaboratedInstallPlan
+      -> ElaboratedSharedConfig
+      -> UnitId
+      -> IO BuildBackendEnvironment
+  -- ^ The environment in which cabal configures a unit on the host, for
+  -- its tests, benchmarks or repl.
   , buildBackendExecutable
       :: Verbosity
       -> BuildBackendResult
@@ -80,9 +106,11 @@ buildBackendOperations (ProgramBuildBackend backend) = programBuildBackend backe
 hostBuildBackend :: BuildBackendOperations
 hostBuildBackend =
   BuildBackendOperations
-    { buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings ->
+    { buildBackendStatus = rebuildTargetsDryRun
+    , buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings ->
         (,HostBuildBackendResult)
-          <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus Map.empty buildSettings
+          <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings
+    , buildBackendEnvironment = \_ _ _ _ _ _ -> return noBuildBackendEnvironment
     , buildBackendExecutable = \_ _ distDirLayout shared elab component ->
         let executable = unUnqualComponentName component
          in return (binDirectoryFor distDirLayout shared elab executable </> executable)
@@ -90,26 +118,41 @@ hostBuildBackend =
     }
 
 -- | The program that CABAL_BUILD_BACKEND names. See
--- "Distribution.Client.ProjectBuilding.BuildBackend".
+-- "Distribution.Client.ProjectBuilding.BuildBackend". cabal doesn't
+-- keep state about the program's builds, so every build runs the program.
 programBuildBackend :: FilePath -> BuildBackendOperations
-programBuildBackend backend =
-  BuildBackendOperations
-    { buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings -> do
-        installedFilesByUnit <-
-          if buildSettingOnlyDownload buildSettings
-            then return Map.empty
-            else buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
-        outcomes <- rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus installedFilesByUnit buildSettings
-        return (outcomes, ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout))
-    , buildBackendExecutable = \verbosity result _ shared elab component -> do
-        let resultLink = case result of
-              ProgramBuildBackendResult link -> link
-              HostBuildBackendResult -> error "programBuildBackend: the host backend's result"
-            executable =
-              resultLink </> prettyShow (elabUnitId elab) </> "bin"
-                </> unUnqualComponentName component <.> exeExtension (pkgConfigPlatform shared)
-        exists <- doesFileExist executable
-        unless exists $ dieWithException verbosity $ BuildBackendMissingExecutable backend executable
-        canonicalizePath executable
-    , buildBackendExecutablePathsNeedBuild = True
-    }
+programBuildBackend backend = operations
+  where
+    operations =
+      BuildBackendOperations
+        { buildBackendStatus = \_ _ plan -> return (Map.fromList (map planUnitStatus (InstallPlan.toList plan)))
+        , buildBackendBuild = \verbosity _ distDirLayout _ plan shared _ buildSettings -> do
+            let result = ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout)
+            if buildSettingOnlyDownload buildSettings
+              then return (Map.empty, result)
+              else do
+                buildUnitsWithBackend verbosity distDirLayout backend plan shared
+                outcomes <-
+                  runBuildBackendTargets verbosity distDirLayout plan shared buildSettings $
+                    buildBackendEnvironment operations verbosity result distDirLayout plan shared
+                return (outcomes, result)
+        , buildBackendEnvironment = \verbosity result distDirLayout plan shared unitId ->
+            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) plan shared unitId
+        , buildBackendExecutable = \verbosity result _ shared elab component -> do
+            let executable =
+                  programResultLink result </> prettyShow (elabUnitId elab) </> "bin"
+                    </> unUnqualComponentName component <.> exeExtension (pkgConfigPlatform shared)
+            exists <- doesFileExist executable
+            unless exists $ dieWithException verbosity $ BuildBackendMissingExecutable backend executable
+            canonicalizePath executable
+        , buildBackendExecutablePathsNeedBuild = True
+        }
+    planUnitStatus planUnit =
+      ( Graph.nodeKey planUnit
+      , case planUnit of
+          InstallPlan.PreExisting _ -> BuildStatusPreExisting
+          InstallPlan.Installed _ -> BuildStatusInstalled
+          InstallPlan.Configured _ -> BuildStatusBuildBackend
+      )
+    programResultLink (ProgramBuildBackendResult link) = link
+    programResultLink HostBuildBackendResult = error "programBuildBackend: the host backend's result"

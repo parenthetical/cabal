@@ -22,8 +22,7 @@ module Distribution.Client.ProjectPlanning.Types
   , elabSetupDependencies
   , elabPkgConfigDependencies
   , elabInplaceDependencyBuildCacheFiles
-  , buildBackendInplaceUnitDirectory
-  , packageCacheFileName
+  , buildBackendResultUnitDirectory
   , elabRequiresRegistration
   , elabPackageDBStack
   , elabInstallDirs
@@ -72,7 +71,7 @@ module Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
-import Distribution.Client.BuildBackend.Types (BuildBackend, buildBackendCacheFileName)
+import Distribution.Client.BuildBackend.Types (BuildBackend)
 import Distribution.Client.HashValue (HashValue)
 import Distribution.Client.PackageHash
 import Distribution.Client.TargetSelector
@@ -210,9 +209,9 @@ data ElaboratedSharedConfig = ElaboratedSharedConfig
   -- ^ The store's directory for 'pkgConfigCompiler'. 'Nothing' when the
   -- plan isn't made for a store.
   , pkgConfigInplaceInstallDirs :: InstallDirs.InstallDirTemplates
-  , pkgConfigBuildBackendInplaceUnitsDirectory :: Maybe FilePath
-  -- ^ Where the build backend links the units that are built in place,
-  -- by unit id. 'Nothing' when they stay in their build directories.
+  , pkgConfigBuildBackendResultLink :: Maybe FilePath
+  -- ^ The link that keeps a program backend's latest build. 'Nothing'
+  -- for the host backend, whose units stay in their build directories.
   , pkgConfigBuildBackend :: BuildBackend
   }
   deriving (Show, Generic)
@@ -762,20 +761,13 @@ elabInplaceDependencyBuildCacheFiles layout sconf plan root_elab =
   where
     go = InstallPlan.foldPlanPackage (const []) $ \elab -> do
       guard (isInplaceBuildStyle (elabBuildStyle elab))
-      return $ distPackageCacheFile layout (elabDistDirParams sconf elab) (packageCacheFileName sconf "build")
+      return $ distPackageCacheFile layout (elabDistDirParams sconf elab) "build"
 
--- | The name of one of a package's cache files.
-packageCacheFileName :: ElaboratedSharedConfig -> String -> String
-packageCacheFileName shared = buildBackendCacheFileName (pkgConfigBuildBackend shared)
-
--- | Where the backend put the installed files of a unit that is built in
--- place, when not in the unit's build directory, where cabal's own phases
--- leave them. A unit installed in the store is in the store either way.
-buildBackendInplaceUnitDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
-buildBackendInplaceUnitDirectory shared elab
-  | isInplaceBuildStyle (elabBuildStyle elab) =
-      (</> prettyShow (elabUnitId elab)) <$> pkgConfigBuildBackendInplaceUnitsDirectory shared
-  | otherwise = Nothing
+-- | A unit's installed files in a program backend's latest build, through
+-- the result link.
+buildBackendResultUnitDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
+buildBackendResultUnitDirectory shared elab =
+  (</> prettyShow (elabUnitId elab)) <$> pkgConfigBuildBackendResultLink shared
 
 -- | Some extra metadata associated with an
 -- 'ElaboratedConfiguredPackage' which indicates that the "package"

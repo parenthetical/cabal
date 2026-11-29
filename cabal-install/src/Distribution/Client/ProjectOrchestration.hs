@@ -119,7 +119,6 @@ import Distribution.Client.ProjectBuilding
 import Distribution.Client.BuildBackend
   ( BuildBackend (..)
   , buildBackendCompilerDescription
-  , buildBackendStoreDirectory
   , projectBuildBackend
   )
 import Distribution.Client.BuildBackend.Operations (BuildBackendOperations (..), BuildBackendResult, buildBackendOperations, projectBuildBackendResultWithoutBuilding)
@@ -325,9 +324,7 @@ establishProjectBaseContextWithRoot verbosity cliConfigWithoutBackend projectRoo
         } = projectConfigShared projectConfig
 
       mlogsDir = Setup.flagToMaybe projectConfigLogsDir
-  mstoreDir <-
-    buildBackendStoreDirectory buildBackend distDirLayout
-      <$> traverse makeAbsolute (Setup.flagToMaybe projectConfigStoreDir)
+  mstoreDir <- traverse makeAbsolute (Setup.flagToMaybe projectConfigStoreDir)
 
   cabalDirLayout <- mkCabalDirLayout mstoreDir mlogsDir
 
@@ -450,7 +447,8 @@ runProjectPreBuildPhase
     -- This also gives us more accurate reasons for the --dry-run output.
     --
     pkgsBuildStatus <-
-      rebuildTargetsDryRun
+      buildBackendStatus
+        (buildBackendOperations (projectBuildBackend (projectConfigShared projectConfig)))
         distDirLayout
         elaboratedShared
         elaboratedPlan'
@@ -1279,6 +1277,7 @@ printPlan
             BuildReasonExtraTargets _ -> "additional components to build"
             BuildReasonEphemeralTargets -> "ephemeral targets"
         BuildStatusUpToDate{} -> "up to date" -- doesn't happen
+        BuildStatusBuildBackend -> "built by the build backend"
       showMonitorChangedReason :: MonitorChangedReason a -> String
       showMonitorChangedReason (MonitoredFileChanged file) =
         "file " ++ file ++ " changed"

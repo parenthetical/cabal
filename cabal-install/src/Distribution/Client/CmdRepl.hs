@@ -47,7 +47,6 @@ import Distribution.Client.NixStyleOptions
   )
 import Distribution.Client.ProjectBuilding
   ( improveInstallPlanWithUpToDatePackages
-  , rebuildTargetsDryRun
   )
 import Distribution.Client.ProjectOrchestration
 import Distribution.Client.ProjectPlanning
@@ -482,7 +481,8 @@ targetedRepl
           includeTransitive = fromFlagOrDefault True (envIncludeTransitive replEnvFlags)
 
         pkgsBuildStatus <-
-          rebuildTargetsDryRun
+          buildBackendStatus
+            (buildBackendOperations (projectBuildBackend (projectConfigShared projectConfig)))
             distDirLayout
             elaboratedShared'
             elaboratedPlan'

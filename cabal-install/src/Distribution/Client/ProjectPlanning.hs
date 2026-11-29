@@ -127,7 +127,8 @@ import Distribution.Client.HttpUtils
 import Distribution.Client.JobControl
 import Distribution.Client.PackageHash
 import Distribution.Client.BuildBackend
-  ( buildBackendInplaceUnitsDirectory
+  ( buildBackendResultLink
+  , buildBackendStore
   , buildBackendPkgConfigDb
   , buildBackendGlobalPackages
   , buildBackendUnitProgramPathExtra
@@ -811,7 +812,7 @@ rebuildInstallPlan
               elaborateProjectPlan
                 verbosity
                 distDirLayout
-                (Just cabalStoreDirLayout)
+                (buildBackendStore (projectBuildBackend projectConfigShared) cabalStoreDirLayout)
                 defaultInstallDirs
                 compiler
                 platform
@@ -862,7 +863,9 @@ rebuildInstallPlan
         -> Rebuild ElaboratedInstallPlan
       phaseImprovePlan elaboratedPlan elaboratedShared = do
         liftIO $ debug verbosity "Improving the install plan..."
-        storePkgIdSet <- getStoreEntries cabalStoreDirLayout compiler
+        storePkgIdSet <- case buildBackendStore (pkgConfigBuildBackend elaboratedShared) cabalStoreDirLayout of
+          Just store -> getStoreEntries store compiler
+          Nothing -> return mempty
         let improvedPlan =
               improveInstallPlanWithInstalledPackages
                 storePkgIdSet
@@ -1669,7 +1672,7 @@ elaborateInstallPlan
           , pkgConfigInplacePackageDB = distPackageDB (compilerId compiler)
           , pkgConfigStoreDirectory = (\layout -> storeDirectory layout compiler) <$> storeDirLayout
           , pkgConfigInplaceInstallDirs = defaultInstallDirs
-          , pkgConfigBuildBackendInplaceUnitsDirectory = buildBackendInplaceUnitsDirectory buildBackend distDirLayout
+          , pkgConfigBuildBackendResultLink = buildBackendResultLink buildBackend distDirLayout
           , pkgConfigBuildBackend = buildBackend
           }
 
@@ -2732,9 +2735,8 @@ binDirectories layout config package = case elabBuildStyle package of
   -- quick sanity check: no sense returning a bin directory if we're not going
   -- to put any executables in it, that will just clog up the PATH
   _ | noExecutables -> []
+  _ | Just binDirectory <- buildBackendBinDirectory config package -> [binDirectory]
   BuildAndInstall -> [installedBinDirectory config package]
-  BuildInplaceOnly{}
-    | Just binDirectory <- buildBackendBinDirectory config package -> [binDirectory]
   BuildInplaceOnly{} -> map (root </>) $ case elabPkgOrComp package of
     ElabComponent comp -> case compSolverName comp of
       CD.ComponentExe n -> [prettyShow n]
@@ -4540,15 +4542,14 @@ binDirectoryFor
   -> FilePath
   -> FilePath
 binDirectoryFor layout config package exe = case elabBuildStyle package of
+  _ | Just binDirectory <- buildBackendBinDirectory config package -> binDirectory
   BuildAndInstall -> installedBinDirectory config package
-  BuildInplaceOnly{}
-    | Just binDirectory <- buildBackendBinDirectory config package -> binDirectory
-    | otherwise -> inplaceBinRoot layout config package </> exe
+  BuildInplaceOnly{} -> inplaceBinRoot layout config package </> exe
 
--- | The directory with the executables of a unit that a build backend
--- built in place, when not cabal's own.
+-- | The directory with a unit's executables in a program backend's
+-- latest build.
 buildBackendBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
-buildBackendBinDirectory config package = (</> "bin") <$> buildBackendInplaceUnitDirectory config package
+buildBackendBinDirectory config package = (</> "bin") <$> buildBackendResultUnitDirectory config package
 
 -- | Like 'binDirectoryFor', but 'Nothing' for a package that is installed
 -- to a store when the plan is made without one.

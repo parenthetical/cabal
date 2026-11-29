@@ -8,9 +8,8 @@ module Distribution.Client.BuildBackend
   , configureBuildBackendCompiler
   , buildBackendPkgConfigDb
   , buildBackendGlobalPackages
-  , buildBackendStoreDirectory
-  , buildBackendInplaceUnitsDirectory
-  , buildBackendUnitEnvironment
+  , buildBackendStore
+  , buildBackendResultLink
   ) where
 
 import Distribution.Client.Compat.Prelude
@@ -18,20 +17,15 @@ import Prelude ()
 
 import Distribution.Client.BuildBackend.Host (configureHostCompiler, getPkgConfigDb)
 import Distribution.Client.BuildBackend.Types
-import Distribution.Client.DistDirLayout (DistDirLayout (..))
+import Distribution.Client.DistDirLayout (DistDirLayout (..), StoreDirLayout)
 import Distribution.Client.ProjectBuilding.BuildBackend
-  ( BuildBackendEnvironment
-  , configureProgramBackendCompiler
-  , noBuildBackendEnvironment
+  ( configureProgramBackendCompiler
   , programBackendGlobalPackages
   , readBuildBackendCompilerDescriptionPath
   , readBuildBackendPkgConfigDb
-  , readBuildBackendUnitEnvironment
   )
 import Distribution.Client.ProjectConfig.Types (ProjectConfig, ProjectConfigShared (..))
-import Distribution.Client.ProjectPlanning.Types (ElaboratedInstallPlan, ElaboratedSharedConfig)
 import Distribution.Client.RebuildMonad (Rebuild)
-import Distribution.Package (UnitId)
 import Distribution.Simple.Compiler (Compiler)
 import Distribution.Simple.Flag (fromFlagOrDefault)
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
@@ -78,30 +72,13 @@ buildBackendGlobalPackages HostBuildBackend _ _ _ readHostPackageDbs = readHostP
 buildBackendGlobalPackages (ProgramBuildBackend backend) verbosity distDirLayout projectConfig _ =
   liftIO $ programBackendGlobalPackages verbosity distDirLayout backend projectConfig
 
--- | The store that installed units go in, given the configured one. A
--- program can't build on units that cabal built, so it gets a store of
--- the project's own.
-buildBackendStoreDirectory :: BuildBackend -> DistDirLayout -> Maybe FilePath -> Maybe FilePath
-buildBackendStoreDirectory HostBuildBackend _ configuredStore = configuredStore
-buildBackendStoreDirectory (ProgramBuildBackend _) distDirLayout _ = Just (distBuildBackendStoreDirectory distDirLayout)
+-- | The store that cabal installs units in and plans with. A program
+-- backend keeps its builds itself, so its plans are made without one.
+buildBackendStore :: BuildBackend -> StoreDirLayout -> Maybe StoreDirLayout
+buildBackendStore HostBuildBackend store = Just store
+buildBackendStore (ProgramBuildBackend _) _ = Nothing
 
--- | Where a program links the installed files of the units that are built
--- in place, by unit id. The host backend leaves them in each unit's build
--- directory.
-buildBackendInplaceUnitsDirectory :: BuildBackend -> DistDirLayout -> Maybe FilePath
-buildBackendInplaceUnitsDirectory HostBuildBackend _ = Nothing
-buildBackendInplaceUnitsDirectory (ProgramBuildBackend _) distDirLayout = Just (distBuildBackendInplaceUnitsDirectory distDirLayout)
-
--- | The environment in which cabal configures a unit on the host, for its
--- tests, benchmarks or repl.
-buildBackendUnitEnvironment
-  :: BuildBackend
-  -> Verbosity
-  -> DistDirLayout
-  -> ElaboratedInstallPlan
-  -> ElaboratedSharedConfig
-  -> UnitId
-  -> IO BuildBackendEnvironment
-buildBackendUnitEnvironment HostBuildBackend _ _ _ _ _ = return noBuildBackendEnvironment
-buildBackendUnitEnvironment (ProgramBuildBackend backend) verbosity distDirLayout plan shared unitId =
-  readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unitId
+-- | The link that keeps a program backend's latest build.
+buildBackendResultLink :: BuildBackend -> DistDirLayout -> Maybe FilePath
+buildBackendResultLink HostBuildBackend _ = Nothing
+buildBackendResultLink (ProgramBuildBackend _) distDirLayout = Just (distBuildBackendResultLink distDirLayout)

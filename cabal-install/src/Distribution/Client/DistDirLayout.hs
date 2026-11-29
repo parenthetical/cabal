@@ -133,12 +133,6 @@ data DistDirLayout = DistDirLayout
   , distPackageDB :: CompilerId -> PackageDBCWD
   , distHaddockOutputDir :: Maybe FilePath
   -- ^ Is needed when `--haddock-output-dir` flag is used.
-  , distBuildBackendStoreDirectory :: FilePath
-  -- ^ The store root when a build backend builds the units. Each unit's
-  -- entry is a link to the backend's output.
-  , distBuildBackendInplaceUnitsDirectory :: FilePath
-  -- ^ Where a build backend links the units that are built in place, by
-  -- unit id.
   , distBuildBackendUnitEnvironmentsDirectory :: FilePath
   -- ^ Where a build backend keeps what a unit's environment refers to, in
   -- a directory per unit id. See
@@ -299,12 +293,6 @@ defaultDistDirLayout projectRoot mdistDirectory haddockOutputDir =
 
     distHaddockOutputDir :: Maybe FilePath
     distHaddockOutputDir = haddockOutputDir
-
-    distBuildBackendStoreDirectory :: FilePath
-    distBuildBackendStoreDirectory = distDirectory </> "build-backend" </> "store"
-
-    distBuildBackendInplaceUnitsDirectory :: FilePath
-    distBuildBackendInplaceUnitsDirectory = distDirectory </> "build-backend" </> "inplace"
 
     distBuildBackendUnitEnvironmentsDirectory :: FilePath
     distBuildBackendUnitEnvironmentsDirectory = distDirectory </> "build-backend" </> "environment"
