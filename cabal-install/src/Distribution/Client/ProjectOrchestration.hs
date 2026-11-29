@@ -115,9 +115,9 @@ import Distribution.Client.BuildBackend
   ( BuildBackend (..)
   , buildBackendCompilerDescription
   , buildBackendStoreDirectory
-  , buildUnitsWithBuildBackend
   , projectBuildBackend
   )
+import Distribution.Client.BuildBackend.Operations (BuildBackendOperations (..), buildBackendOperations)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectPlanOutput
 import Distribution.Client.ProjectPlanning hiding
@@ -483,19 +483,9 @@ runProjectBuildPhase
   verbosity
   ProjectBaseContext{..}
   ProjectBuildContext{..} = do
-    backendInstalledFilesByUnit <-
-      if buildSettingOnlyDownload buildSettings
-        then return Map.empty
-        else
-          buildUnitsWithBuildBackend
-            (projectBuildBackend (projectConfigShared projectConfig))
-            verbosity
-            distDirLayout
-            (cabalStoreDirLayout cabalDirLayout)
-            elaboratedPlanToExecute
-            elaboratedShared
     Map.union (previousBuildOutcomes pkgsBuildStatus)
-      <$> rebuildTargets
+      <$> buildBackendBuild
+        (buildBackendOperations (projectBuildBackend (projectConfigShared projectConfig)))
         verbosity
         projectConfig
         distDirLayout
@@ -503,7 +493,6 @@ runProjectBuildPhase
         elaboratedPlanToExecute
         elaboratedShared
         pkgsBuildStatus
-        backendInstalledFilesByUnit
         buildSettings
     where
       previousBuildOutcomes :: BuildStatusMap -> BuildOutcomes

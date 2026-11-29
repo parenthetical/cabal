@@ -10,7 +10,6 @@ module Distribution.Client.BuildBackend
   , buildBackendGlobalPackages
   , buildBackendStoreDirectory
   , buildBackendInplaceUnitsDirectory
-  , buildUnitsWithBuildBackend
   , buildBackendUnitEnvironment
   ) where
 
@@ -22,7 +21,6 @@ import Distribution.Client.BuildBackend.Types
 import Distribution.Client.DistDirLayout (DistDirLayout (..), StoreDirLayout)
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( BuildBackendEnvironment
-  , buildUnitsWithBackend
   , configureProgramBackendCompiler
   , noBuildBackendEnvironment
   , programBackendGlobalPackages
@@ -94,21 +92,6 @@ buildBackendStoreDirectory (ProgramBuildBackend _) distDirLayout _ = Just (distB
 buildBackendInplaceUnitsDirectory :: BuildBackend -> DistDirLayout -> Maybe FilePath
 buildBackendInplaceUnitsDirectory HostBuildBackend _ = Nothing
 buildBackendInplaceUnitsDirectory (ProgramBuildBackend _) distDirLayout = Just (distBuildBackendInplaceUnitsDirectory distDirLayout)
-
--- | Build the units that the backend builds itself, and return the
--- directory of each one's installed files. cabal's own phases build the
--- rest and register the installed ones.
-buildUnitsWithBuildBackend
-  :: BuildBackend
-  -> Verbosity
-  -> DistDirLayout
-  -> StoreDirLayout
-  -> ElaboratedInstallPlan
-  -> ElaboratedSharedConfig
-  -> IO (Map UnitId FilePath)
-buildUnitsWithBuildBackend HostBuildBackend _ _ _ _ _ = return Map.empty
-buildUnitsWithBuildBackend (ProgramBuildBackend backend) verbosity distDirLayout storeDirLayout plan shared =
-  buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
 
 -- | The environment in which cabal configures a unit on the host, for its
 -- tests, benchmarks or repl.
