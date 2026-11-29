@@ -188,6 +188,7 @@ data CabalInstallException
   | ProjectConfigNoPackages FilePath
   | BuildBackendFailed FilePath Int
   | BuildBackendUnreadableLine FilePath String
+  | BuildBackendUnreadableAnswer FilePath String
   | BuildBackendChoosesPrograms FilePath [String]
   deriving (Show)
 
@@ -348,6 +349,7 @@ exceptionCodeCabalInstall e = case e of
   ProjectConfigNoPackages{} -> 7168
   BuildBackendFailed{} -> 7169
   BuildBackendUnreadableLine{} -> 7170
+  BuildBackendUnreadableAnswer{} -> 7172
   BuildBackendChoosesPrograms{} -> 7171
 
 exceptionMessageCabalInstall :: CabalInstallException -> String
@@ -887,6 +889,11 @@ exceptionMessageCabalInstall e = case e of
     "The build backend " ++ backend ++ " failed with exit code " ++ show code ++ "."
   BuildBackendUnreadableLine backend line ->
     "The build backend " ++ backend ++ " printed a line that cabal doesn't understand: " ++ line
+  BuildBackendUnreadableAnswer backend problem ->
+    "cabal can't read the answer of the build backend "
+      ++ backend
+      ++ ", which happens when the two are built from different versions of cabal's types: "
+      ++ problem
   BuildBackendChoosesPrograms backend options ->
     "The build backend "
       ++ backend

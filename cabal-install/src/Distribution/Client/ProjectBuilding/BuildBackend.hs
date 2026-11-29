@@ -5,7 +5,9 @@
 --
 -- cabal runs the program named by @CABAL_BUILD_BACKEND@ as
 -- @PROGRAM build-units@ and writes a 'BuildUnitsRequest' to its standard
--- input. The request's plan has its paths in the project's directory
+-- input. Requests and answers have the 'Structured' encoding, so a cabal
+-- and a backend built with different versions of the types fail to
+-- decode them instead of reading garbage. The request's plan has its paths in the project's directory
 -- relative to that directory, which cabal runs the program in, so that
 -- two checkouts of a project give the program the same plan. The program
 -- builds the requested units and makes each one's path a link to the
@@ -21,15 +23,16 @@
 -- The backend also provides the toolchain. cabal plans with the compiler
 -- and the programs of the compiler description that
 -- @PROGRAM compiler-description LINK@ names, instead of finding a compiler
--- and programs on the host, and with the pkg-config modules that
--- @PROGRAM pkg-config-modules@ prints, for the C libraries that units find
--- with pkg-config or list in @extra-libraries@. When cabal configures a
--- unit itself, for its tests, benchmarks or repl, it does so in the
--- environment that @PROGRAM unit-environment@ prints.
+-- and programs on the host, and with the 'BuildBackendPkgConfigModules'
+-- that @PROGRAM pkg-config-modules@ prints, for the C libraries that units
+-- find with pkg-config or list in @extra-libraries@. When cabal configures
+-- a unit itself, for its tests, benchmarks or repl, it does so in the
+-- 'BuildBackendEnvironment' that @PROGRAM unit-environment@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
   , UnitEnvironmentRequest (..)
+  , BuildBackendPkgConfigModules (..)
   , buildBackendUnitDirectory
   , registerBuildBackendUnits
   , readBuildBackendRegistrations
@@ -73,14 +76,14 @@ import qualified Distribution.Simple.Program.HcPkg as HcPkg
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.System (Platform)
-import Distribution.Types.PkgconfigName (mkPkgconfigName)
-import Distribution.Utils.IOData (IOData (IODataBinary), IODataMode (IODataModeText))
+import Distribution.Types.PkgconfigName (PkgconfigName)
+import Distribution.Utils.IOData (IOData (IODataBinary), IODataMode (IODataModeBinary))
+import Distribution.Utils.Structured (structuredDecodeFileOrFail, structuredDecodeOrFailIO, structuredEncode, structuredEncodeFile)
 import Distribution.Utils.Path (makeSymbolicPath)
 
 import Control.Monad.IO.Class (liftIO)
 import Distribution.Compat.Process (proc)
 import qualified System.Process as Process
-import qualified Data.Binary as Binary
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Map as Map
@@ -133,7 +136,7 @@ buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
           ++ backend
       (exitCode, ()) <- rawSystemProcAction verbosity backendProcess $ \maybeStdin _ _ ->
         for_ maybeStdin $ \stdinHandle -> do
-          LBS.hPut stdinHandle (Binary.encode request)
+          LBS.hPut stdinHandle (structuredEncode request)
           hClose stdinHandle
       case exitCode of
         ExitSuccess -> return unitDirectories
@@ -147,21 +150,32 @@ buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
         , null (elabHaddockTargets elab)
         ]
 
--- | The pkg-config modules that the build backend provides. The backend
--- prints a line @module NAME@ for each module and a line @file PATH@ for
--- each file whose change changes the modules, which cabal monitors. The
--- solver counts each module as present, with an unknown version.
+-- | What @PROGRAM pkg-config-modules@ prints: the pkg-config modules
+-- that the build backend provides, and the files whose change changes
+-- them, which cabal monitors.
+data BuildBackendPkgConfigModules = BuildBackendPkgConfigModules
+  { buildBackendPkgConfigModuleNames :: [PkgconfigName]
+  , buildBackendPkgConfigMonitoredFiles :: [FilePath]
+  }
+  deriving (Generic)
+
+instance Binary BuildBackendPkgConfigModules
+instance Structured BuildBackendPkgConfigModules
+
+-- | The pkg-config modules that the build backend provides. The solver
+-- counts each module as present, with an unknown version.
 readBuildBackendPkgConfigDb :: Verbosity -> FilePath -> Rebuild PkgConfigDb
 readBuildBackendPkgConfigDb verbosity backend = do
-  output <- liftIO $ rawSystemStdout verbosity backend ["pkg-config-modules"]
-  (moduleNames, files) <- liftIO $ partitionEithers <$> traverse parseLine (lines output)
+  BuildBackendPkgConfigModules moduleNames files <- liftIO $ do
+    output <- rawSystemStdout verbosity backend ["pkg-config-modules"]
+    decodeBuildBackendAnswer verbosity backend output
   monitorFiles (map monitorFileHashed files)
-  return $ PkgConfigDb $ Map.fromList [(mkPkgconfigName name, Nothing) | name <- moduleNames]
-  where
-    parseLine line = case break (== ' ') line of
-      ("module", ' ' : name) -> return (Left name)
-      ("file", ' ' : path) -> return (Right path)
-      _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
+  return $ PkgConfigDb $ Map.fromList [(name, Nothing) | name <- moduleNames]
+
+decodeBuildBackendAnswer :: (Binary answer, Structured answer) => Verbosity -> FilePath -> LBS.ByteString -> IO answer
+decodeBuildBackendAnswer verbosity backend output =
+  structuredDecodeOrFailIO output
+    >>= either (dieWithException verbosity . BuildBackendUnreadableAnswer backend) return
 
 -- | Ask the build backend for its compiler description. cabal runs
 -- @PROGRAM compiler-description LINK@, which makes @LINK@ a link to the
@@ -171,7 +185,7 @@ readBuildBackendCompilerDescriptionPath :: Verbosity -> DistDirLayout -> FilePat
 readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend = do
   let link = distBuildBackendCompilerDescriptionLink distDirLayout
   createDirectoryIfMissingVerbose verbosity True (takeDirectory link)
-  output <- rawSystemStdout verbosity backend ["compiler-description", link]
+  output <- rawSystemStdout verbosity backend ["compiler-description", link] :: IO String
   case lines output of
     [descriptionPath] -> return descriptionPath
     _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend output
@@ -202,17 +216,19 @@ programBackendCompilerDescriptionPath verbosity distDirLayout backend projectCon
     Flag descriptionPath -> return descriptionPath
     NoFlag -> readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend
 
--- | Write a compiler description in its 'Binary' encoding.
+-- | Write a compiler description in its 'Structured' encoding.
 writeCompilerDescription :: FilePath -> Compiler -> Platform -> ProgramDb -> InstalledPackageIndex -> IO ()
 writeCompilerDescription descriptionPath compiler platform programDb globalPackages =
-  LBS.writeFile descriptionPath (Binary.encode (compiler, platform, programDb, globalPackages))
+  structuredEncodeFile descriptionPath (compiler, platform, programDb, globalPackages)
 
 -- | Read a compiler description. Its program database knows Cabal's
 -- built-in programs and has an empty search path, so cabal doesn't look
 -- on the host for a program that the description doesn't have.
 readCompilerDescription :: FilePath -> IO (Compiler, Platform, ProgramDb, InstalledPackageIndex)
 readCompilerDescription descriptionPath = do
-  (compiler, platform, storedProgramDb, globalPackages) <- Binary.decode <$> LBS.readFile descriptionPath
+  (compiler, platform, storedProgramDb, globalPackages) <-
+    structuredDecodeFileOrFail descriptionPath
+      >>= either (\problem -> fail ("cannot read the compiler description " ++ descriptionPath ++ ": " ++ problem)) return
   return (compiler, platform, setProgramSearchPath [] (restoreProgramDb builtinPrograms storedProgramDb), globalPackages)
 
 -- | The options that choose a program, which a build backend chooses
@@ -244,6 +260,7 @@ data BuildUnitsRequest = BuildUnitsRequest
   deriving (Generic)
 
 instance Binary BuildUnitsRequest
+instance Structured BuildUnitsRequest
 
 -- | What cabal writes to the standard input of @PROGRAM unit-environment@:
 -- the plan, the unit that cabal configures, and the directory whose links
@@ -257,6 +274,7 @@ data UnitEnvironmentRequest = UnitEnvironmentRequest
   deriving (Generic)
 
 instance Binary UnitEnvironmentRequest
+instance Structured UnitEnvironmentRequest
 
 -- | The plan with the paths that cabal derives from the project's
 -- directory made relative to it.
@@ -306,15 +324,20 @@ data BuildBackendEnvironment = BuildBackendEnvironment
   , buildBackendExtraIncludeDirectories :: [FilePath]
   , buildBackendExtraLibDirectories :: [FilePath]
   }
+  deriving (Generic)
+
+instance Binary BuildBackendEnvironment
+instance Structured BuildBackendEnvironment
+
+instance Semigroup BuildBackendEnvironment where
+  BuildBackendEnvironment programs variables includes libs <> BuildBackendEnvironment programs' variables' includes' libs' =
+    BuildBackendEnvironment (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs')
+
+instance Monoid BuildBackendEnvironment where
+  mempty = noBuildBackendEnvironment
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
 noBuildBackendEnvironment = BuildBackendEnvironment [] [] [] []
-
-data UnitEnvironmentLine
-  = ProgramDirectory FilePath
-  | Variable (String, String)
-  | ExtraIncludeDirectory FilePath
-  | ExtraLibDirectory FilePath
 
 -- | The configure flags with the backend's include and lib directories
 -- added, which Cabal also records in a library's registration.
@@ -329,13 +352,9 @@ withBuildBackendDirectories environment flags =
 
 -- | The environment in which cabal configures a unit that the backend
 -- provides the C libraries for. cabal runs @PROGRAM unit-environment@
--- with an 'UnitEnvironmentRequest' on its standard input, and it prints a
--- line @path DIRECTORY@ for each directory to search for programs, a
--- line @env NAME=VALUE@ for each variable, and a line
--- @extra-include-dir DIRECTORY@ or @extra-lib-dir DIRECTORY@ for each
--- directory that configure gets with @--extra-include-dirs@ or
--- @--extra-lib-dirs@. What they refer to has to stay as long as the
--- request's directory does.
+-- with an 'UnitEnvironmentRequest' on its standard input, and it prints
+-- the environment. What the environment refers to has to stay as long as
+-- the request's directory does.
 readBuildBackendUnitEnvironment
   :: Verbosity
   -> DistDirLayout
@@ -356,26 +375,12 @@ readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unit
       ["unit-environment"]
       (Just (distProjectRootDirectory distDirLayout))
       Nothing
-      (Just (IODataBinary (Binary.encode request)))
-      IODataModeText
+      (Just (IODataBinary (structuredEncode request)))
+      IODataModeBinary
   when (exitCode /= ExitSuccess) $ dieWithException verbosity $ RawSystemStdout errors
-  entries <- traverse parseLine (lines output)
-  return
-    BuildBackendEnvironment
-      { buildBackendProgramDirectories = [directory | ProgramDirectory directory <- entries]
-      , buildBackendVariables = [variable | Variable variable <- entries]
-      , buildBackendExtraIncludeDirectories = [directory | ExtraIncludeDirectory directory <- entries]
-      , buildBackendExtraLibDirectories = [directory | ExtraLibDirectory directory <- entries]
-      }
+  decodeBuildBackendAnswer verbosity backend output
   where
     environmentDirectory = distBuildBackendUnitEnvironmentsDirectory distDirLayout </> prettyShow unitId
-    parseLine line = case break (== ' ') line of
-      ("path", ' ' : directory) -> return (ProgramDirectory directory)
-      ("env", ' ' : assignment)
-        | (name, '=' : value) <- break (== '=') assignment -> return (Variable (name, value))
-      ("extra-include-dir", ' ' : directory) -> return (ExtraIncludeDirectory directory)
-      ("extra-lib-dir", ' ' : directory) -> return (ExtraLibDirectory directory)
-      _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend line
 
 -- | Register the libraries that the build backend installed in the store,
 -- and return their package database entries. It writes all the entries
