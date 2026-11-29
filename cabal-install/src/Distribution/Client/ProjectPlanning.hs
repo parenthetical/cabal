@@ -4546,11 +4546,6 @@ binDirectoryFor layout config package exe = case elabBuildStyle package of
   BuildAndInstall -> installedBinDirectory config package
   BuildInplaceOnly{} -> inplaceBinRoot layout config package </> exe
 
--- | The directory with a unit's executables in a program backend's
--- latest build.
-buildBackendBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
-buildBackendBinDirectory config package = (</> "bin") <$> buildBackendResultUnitDirectory config package
-
 -- | Like 'binDirectoryFor', but 'Nothing' for a package that is installed
 -- to a store when the plan is made without one.
 plannedBinDirectoryFor

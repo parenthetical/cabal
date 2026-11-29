@@ -23,6 +23,7 @@ module Distribution.Client.ProjectPlanning.Types
   , elabPkgConfigDependencies
   , elabInplaceDependencyBuildCacheFiles
   , buildBackendResultUnitDirectory
+  , buildBackendBinDirectory
   , elabRequiresRegistration
   , elabPackageDBStack
   , elabInstallDirs
@@ -768,6 +769,11 @@ elabInplaceDependencyBuildCacheFiles layout sconf plan root_elab =
 buildBackendResultUnitDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
 buildBackendResultUnitDirectory shared elab =
   (</> prettyShow (elabUnitId elab)) <$> pkgConfigBuildBackendResultLink shared
+
+-- | The directory with a unit's executables in a program backend's
+-- latest build.
+buildBackendBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> Maybe FilePath
+buildBackendBinDirectory shared elab = (</> "bin") <$> buildBackendResultUnitDirectory shared elab
 
 -- | Some extra metadata associated with an
 -- 'ElaboratedConfiguredPackage' which indicates that the "package"
