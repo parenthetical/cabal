@@ -3,18 +3,17 @@
 -- | Building a plan's units with another program, the build backend,
 -- instead of with cabal's per-unit phases.
 --
--- cabal runs the program named by the @build-backend@ field or
--- @CABAL_BUILD_BACKEND@ as @PROGRAM PLAN_FILE UNITS_FILE@. The plan file
--- has the 'Binary' encoding of the 'ElaboratedInstallPlan' and its
--- 'ElaboratedSharedConfig'. Its paths in the project's directory are
+-- cabal runs the program named by @CABAL_BUILD_BACKEND@ as
+-- @PROGRAM build-units@ and writes a 'BuildUnitsRequest' to its standard
+-- input. The request's plan has its paths in the project's directory
 -- relative to that directory, which cabal runs the program in, so that
--- two checkouts of a project give the program the same plan file. Each
--- line of the units file is a unit id, a tab and a path. The program
--- builds those units and makes each path a link to the unit's installed
--- files: what @Setup copy@ installs under the unit's prefix, with the
--- library's package database entries in @package.conf.d@, and the
--- executables of test suites and benchmarks in @bin@. What a link points
--- to has to stay as long as the link does.
+-- two checkouts of a project give the program the same plan. The program
+-- builds the requested units and makes each one's path a link to the
+-- unit's installed files: what @Setup copy@ installs under the unit's
+-- prefix, with the library's package database entries in
+-- @package.conf.d@, and the executables of test suites and benchmarks in
+-- @bin@. What a link points to has to stay as long as the link does. The
+-- program writes its logs to standard error.
 --
 -- cabal then registers the libraries and runs the tests from the links,
 -- and the commands that look for a unit's files look there.
@@ -29,6 +28,8 @@
 -- environment that @PROGRAM unit-environment@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
+  , BuildUnitsRequest (..)
+  , UnitEnvironmentRequest (..)
   , buildBackendUnitDirectory
   , registerBuildBackendUnits
   , readBuildBackendRegistrations
@@ -69,20 +70,23 @@ import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
 import Distribution.Simple.Setup (ConfigFlags (..))
 import qualified Distribution.Simple.GHC as GHC
 import qualified Distribution.Simple.Program.HcPkg as HcPkg
-import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemExitCode, rawSystemStdInOut, rawSystemStdout)
+import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.System (Platform)
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
-import Distribution.Utils.IOData (IODataMode (IODataModeText))
+import Distribution.Utils.IOData (IOData (IODataBinary), IODataMode (IODataModeText))
 import Distribution.Utils.Path (makeSymbolicPath)
 
 import Control.Monad.IO.Class (liftIO)
+import Distribution.Compat.Process (proc)
+import qualified System.Process as Process
 import qualified Data.Binary as Binary
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Map as Map
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (makeRelative, takeDirectory, takeExtension, (</>))
+import System.IO (hClose)
 
 -- | Where the build backend links a unit's installed files: the unit's
 -- entry in the store for a unit that is installed, and a directory of the
@@ -113,25 +117,28 @@ buildUnitsWithBackend
 buildUnitsWithBackend verbosity distDirLayout storeDirLayout backend plan shared
   | Map.null unitDirectories = return Map.empty
   | otherwise = do
-      createDirectoryIfMissingVerbose verbosity True (distTempDirectory distDirLayout)
       createDirectoryIfMissingVerbose verbosity True (distBuildBackendInplaceUnitsDirectory distDirLayout)
       createDirectoryIfMissingVerbose verbosity True (storeDirectory storeDirLayout (pkgConfigCompiler shared))
-      writeBuildBackendPlan distDirLayout planFile plan shared
-      writeFile unitsFile $
-        unlines [prettyShow unitId ++ "\t" ++ directory | (unitId, directory) <- Map.toList unitDirectories]
+      let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
+          request = BuildUnitsRequest requestPlan requestShared (Map.toList unitDirectories)
+          backendProcess =
+            (proc backend ["build-units"])
+              { Process.cwd = Just (distProjectRootDirectory distDirLayout)
+              , Process.std_in = Process.CreatePipe
+              }
       notice verbosity $
         "Building " ++ show (Map.size unitDirectories) ++ " unit"
           ++ (if Map.size unitDirectories == 1 then "" else "s")
           ++ " with the build backend "
           ++ backend
-      exitCode <-
-        rawSystemExitCode verbosity (Just (makeSymbolicPath (distProjectRootDirectory distDirLayout))) backend [planFile, unitsFile] Nothing
+      (exitCode, ()) <- rawSystemProcAction verbosity backendProcess $ \maybeStdin _ _ ->
+        for_ maybeStdin $ \stdinHandle -> do
+          LBS.hPut stdinHandle (Binary.encode request)
+          hClose stdinHandle
       case exitCode of
         ExitSuccess -> return unitDirectories
         ExitFailure code -> dieWithException verbosity $ BuildBackendFailed backend code
   where
-    planFile = distTempDirectory distDirLayout </> "build-backend-plan"
-    unitsFile = distTempDirectory distDirLayout </> "build-backend-units"
     unitDirectories =
       Map.fromList
         [ (elabUnitId elab, buildBackendUnitDirectory distDirLayout storeDirLayout shared elab)
@@ -226,14 +233,39 @@ buildBackendProgramChoices projectConfig =
   where
     shared = projectConfigShared projectConfig
 
--- | The plan in the encoding that the build backend reads, with the paths
--- that cabal derives from the project's directory made relative to it.
-writeBuildBackendPlan :: DistDirLayout -> FilePath -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> IO ()
-writeBuildBackendPlan distDirLayout planFile plan shared =
-  LBS.writeFile planFile (Binary.encode (projectRelativePlan, projectRelativeShared))
+-- | What cabal writes to the standard input of @PROGRAM build-units@: the
+-- plan, and the units to build with the path at which to link each one's
+-- installed files.
+data BuildUnitsRequest = BuildUnitsRequest
+  { buildUnitsPlan :: ElaboratedInstallPlan
+  , buildUnitsSharedConfig :: ElaboratedSharedConfig
+  , buildUnitsInstalledFilesLinks :: [(UnitId, FilePath)]
+  }
+  deriving (Generic)
+
+instance Binary BuildUnitsRequest
+
+-- | What cabal writes to the standard input of @PROGRAM unit-environment@:
+-- the plan, the unit that cabal configures, and the directory whose links
+-- keep the environment's paths alive.
+data UnitEnvironmentRequest = UnitEnvironmentRequest
+  { unitEnvironmentPlan :: ElaboratedInstallPlan
+  , unitEnvironmentSharedConfig :: ElaboratedSharedConfig
+  , unitEnvironmentUnit :: UnitId
+  , unitEnvironmentLinksDirectory :: FilePath
+  }
+  deriving (Generic)
+
+instance Binary UnitEnvironmentRequest
+
+-- | The plan with the paths that cabal derives from the project's
+-- directory made relative to it.
+projectRelativePlan :: DistDirLayout -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> (ElaboratedInstallPlan, ElaboratedSharedConfig)
+projectRelativePlan distDirLayout plan shared =
+  (projectRelativeInstallPlan, projectRelativeShared)
   where
     projectRelative = makeRelative (distProjectRootDirectory distDirLayout)
-    projectRelativePlan =
+    projectRelativeInstallPlan =
       InstallPlan.new (InstallPlan.planIndepGoals plan) $
         Graph.fromDistinctList
           [ case planPackage of
@@ -296,14 +328,14 @@ withBuildBackendDirectories environment flags =
     }
 
 -- | The environment in which cabal configures a unit that the backend
--- provides the C libraries for. cabal runs
--- @PROGRAM unit-environment PLAN_FILE UNIT_ID DIRECTORY@, which prints a
+-- provides the C libraries for. cabal runs @PROGRAM unit-environment@
+-- with an 'UnitEnvironmentRequest' on its standard input, and it prints a
 -- line @path DIRECTORY@ for each directory to search for programs, a
 -- line @env NAME=VALUE@ for each variable, and a line
 -- @extra-include-dir DIRECTORY@ or @extra-lib-dir DIRECTORY@ for each
 -- directory that configure gets with @--extra-include-dirs@ or
--- @--extra-lib-dirs@. What they refer to has to stay as long as
--- @DIRECTORY@ does.
+-- @--extra-lib-dirs@. What they refer to has to stay as long as the
+-- request's directory does.
 readBuildBackendUnitEnvironment
   :: Verbosity
   -> DistDirLayout
@@ -314,18 +346,17 @@ readBuildBackendUnitEnvironment
   -> UnitId
   -> IO BuildBackendEnvironment
 readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unitId = do
-  createDirectoryIfMissingVerbose verbosity True (distTempDirectory distDirLayout)
   createDirectoryIfMissingVerbose verbosity True (distBuildBackendUnitEnvironmentsDirectory distDirLayout)
-  -- Units are configured in parallel, so each gets a plan file of its own.
-  writeBuildBackendPlan distDirLayout planFile plan shared
+  let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
+      request = UnitEnvironmentRequest requestPlan requestShared unitId environmentDirectory
   (output, errors, exitCode) <-
     rawSystemStdInOut
       verbosity
       backend
-      ["unit-environment", planFile, prettyShow unitId, environmentDirectory]
+      ["unit-environment"]
       (Just (distProjectRootDirectory distDirLayout))
       Nothing
-      Nothing
+      (Just (IODataBinary (Binary.encode request)))
       IODataModeText
   when (exitCode /= ExitSuccess) $ dieWithException verbosity $ RawSystemStdout errors
   entries <- traverse parseLine (lines output)
@@ -337,7 +368,6 @@ readBuildBackendUnitEnvironment verbosity distDirLayout backend plan shared unit
       , buildBackendExtraLibDirectories = [directory | ExtraLibDirectory directory <- entries]
       }
   where
-    planFile = distTempDirectory distDirLayout </> "build-backend-plan-" ++ prettyShow unitId
     environmentDirectory = distBuildBackendUnitEnvironmentsDirectory distDirLayout </> prettyShow unitId
     parseLine line = case break (== ' ') line of
       ("path", ' ' : directory) -> return (ProgramDirectory directory)
