@@ -34,6 +34,7 @@ import Distribution.Client.ProjectPlanning (binDirectoryFor, projectInstallDirTe
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
 import Distribution.Package (UnitId)
 import qualified Distribution.PackageDescription as PD
+import Distribution.Types.ComponentNameOf (ComponentNameOf (..))
 import Distribution.Simple.BuildPaths (exeExtension, stubName)
 import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.Utils (dieWithException)
@@ -128,10 +129,12 @@ hostBuildBackend =
 -- suite's name.
 buildBackendExecutableName :: ElaboratedConfiguredPackage -> UnqualComponentName -> FilePath
 buildBackendExecutableName elab component =
-  case find ((== component) . PD.testName) (PD.testSuites (elabPkgDescription elab)) of
+  case Map.lookup name (PD.testSuites (PD.packageComponents (elabPkgDescription elab))) of
     Just suite
-      | PD.TestSuiteLibV09{} <- PD.testInterface suite -> stubName suite
+      | PD.TestSuiteLibV09{} <- PD.testInterface suite -> stubName name
     _ -> unUnqualComponentName component
+  where
+    name = ComponentNameOf component
 
 -- | The program that CABAL_BUILD_BACKEND names. See
 -- "Distribution.Client.ProjectBuilding.BuildBackend". cabal doesn't

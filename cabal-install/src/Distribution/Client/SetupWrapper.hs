@@ -54,7 +54,8 @@ import Distribution.Package
   )
 import Distribution.PackageDescription
   ( BuildType (..)
-  , GenericPackageDescription (packageDescription)
+  , GenericPackageDescription (gpdPackageHeader)
+  , PackageHeader (..)
   , PackageDescription (..)
   , buildType
   , specVersion
@@ -259,7 +260,7 @@ data Setup spec = Setup
   , setupScriptOptions :: SetupScriptOptions
   , setupVersion :: Version
   , setupBuildType :: BuildType
-  , setupPackage :: PackageDescription
+  , setupPackage :: PackageHeader
   }
 
 -- | @SetupMethod@ represents one of the methods used to run Cabal commands.
@@ -452,7 +453,7 @@ type SetupRunner kind =
 getSetup
   :: Verbosity
   -> SetupScriptOptions
-  -> Maybe PackageDescription
+  -> Maybe PackageHeader
   -> Maybe (SetupMethod spec)
   -- ^ the in-library method, if the arguments permit one
   -> IO (Setup spec)
@@ -479,7 +480,7 @@ getSetup verbosity options mpkg mbLibraryMethod = do
     mbWorkDir = useWorkingDir options
     getPkg =
       (tryFindPackageDesc verbosity mbWorkDir >>= readGenericPackageDescription verbosity mbWorkDir . relativeSymbolicPath)
-        <&> packageDescription
+        <&> gpdPackageHeader
 
 -- | We retain Configure only for the main library and executable components.
 -- For other components, we rewrite the buildType to Simple to skip the
@@ -497,7 +498,7 @@ componentSetupBuildType isMainLibOrExe packageBuildType = case (packageBuildType
 chooseSetupMethod
   :: Verbosity
   -> SetupScriptOptions
-  -> PackageDescription
+  -> PackageHeader
   -> BuildType
   -> Maybe (SetupMethod spec)
   -- ^ the in-library method, if the arguments permit one
@@ -646,7 +647,7 @@ setupWrapper
   -> SetupRunnerArgs setupSpec
   -> IO (SetupRunnerRes setupSpec)
 setupWrapper verbosity options mpkg cmd getCommonFlags getFlags getExtraArgs wrapperArgs = do
-  setup <- getSetup verbosity options mpkg (inLibraryMethod wrapperArgs)
+  setup <- getSetup verbosity options (packageHeader <$> mpkg) (inLibraryMethod wrapperArgs)
   let version = setupVersion setup
   flags <- getFlags version
   let
@@ -868,7 +869,7 @@ data WantedExternalExe (meth :: ExternalExe) where
 compileExternalExe
   :: Verbosity
   -> SetupScriptOptions
-  -> PackageDescription
+  -> PackageHeader
   -> BuildType
   -> WantedExternalExe exe
   -> IO (If (exe == HooksExe) () (Version, FilePath, SetupScriptOptions))

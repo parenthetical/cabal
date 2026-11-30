@@ -96,6 +96,7 @@ import System.Semaphore (SemaphoreIdentifier)
 
 import Distribution.Client.Errors
 import Distribution.Simple.Flag (fromFlagOrDefault)
+import Distribution.Types.ComponentNameOf (componentNameOfUnqual)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.UnqualComponentName (UnqualComponentName)
 
@@ -565,8 +566,8 @@ runBuildBackendTargets verbosity distDirLayout installDirTemplates plan shared b
       [ name
       | ComponentTarget componentName _ <- elabTestTargets elab ++ elabBenchTargets elab
       , name <- case componentName of
-          CTestName testName -> [testName]
-          CBenchName benchmarkName -> [benchmarkName]
+          CTestName testName -> [componentNameOfUnqual testName]
+          CBenchName benchmarkName -> [componentNameOfUnqual benchmarkName]
           _ -> []
       ]
     backendBuiltResult =

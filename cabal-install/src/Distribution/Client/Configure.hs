@@ -24,6 +24,7 @@ module Distribution.Client.Configure
   ) where
 
 import Distribution.Client.Compat.Prelude
+import Distribution.Client.PkgConfigDb (readPkgConfigDb)
 import Distribution.Utils.Generic (safeHead)
 import Prelude ()
 
@@ -321,7 +322,7 @@ configureSetupScript
       maybeSetupBuildInfo = do
         ReadyPackage cpkg <- mpkg
         let gpkg = srcpkgDescription (confPkgSource cpkg)
-        PkgDesc.setupBuildInfo (PkgDesc.packageDescription gpkg)
+        PkgDesc.setupBuildInfo (PkgDesc.gpdPackageHeader gpkg)
 
       -- Was a default 'custom-setup' stanza added by 'cabal-install' itself? If
       -- so, 'setup-depends' must not be exclusive. See #3199.
