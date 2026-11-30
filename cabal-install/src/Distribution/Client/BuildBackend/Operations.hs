@@ -32,7 +32,8 @@ import Distribution.Client.ProjectConfig.Types (BuildTimeSettings (..), ProjectC
 import Distribution.Client.ProjectPlanning (binDirectoryFor)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
 import Distribution.Package (UnitId)
-import Distribution.Simple.BuildPaths (exeExtension)
+import qualified Distribution.PackageDescription as PD
+import Distribution.Simple.BuildPaths (exeExtension, stubName)
 import Distribution.Simple.Utils (dieWithException)
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
@@ -82,8 +83,8 @@ data BuildBackendOperations = BuildBackendOperations
       -> ElaboratedSharedConfig
       -> UnitId
       -> IO BuildBackendEnvironment
-  -- ^ The environment in which cabal configures a unit on the host, for
-  -- its tests, benchmarks or repl.
+  -- ^ The artifacts and environment in which cabal runs a unit's tests,
+  -- benchmarks or repl on the host.
   , buildBackendExecutable
       :: Verbosity
       -> BuildBackendResult
@@ -117,6 +118,15 @@ hostBuildBackend =
     , buildBackendExecutablePathsNeedBuild = False
     }
 
+-- A detailed-0.9 test runs its generated stub, not an executable with the
+-- suite's name.
+buildBackendExecutableName :: ElaboratedConfiguredPackage -> UnqualComponentName -> FilePath
+buildBackendExecutableName elab component =
+  case find ((== component) . PD.testName) (PD.testSuites (elabPkgDescription elab)) of
+    Just suite
+      | PD.TestSuiteLibV09{} <- PD.testInterface suite -> stubName suite
+    _ -> unUnqualComponentName component
+
 -- | The program that CABAL_BUILD_BACKEND names. See
 -- "Distribution.Client.ProjectBuilding.BuildBackend". cabal doesn't
 -- keep state about the program's builds, so every build runs the program.
@@ -133,15 +143,21 @@ programBuildBackend backend = operations
               else do
                 buildUnitsWithBackend verbosity distDirLayout backend plan shared
                 outcomes <-
-                  runBuildBackendTargets verbosity distDirLayout plan shared buildSettings $
-                    buildBackendEnvironment operations verbosity result distDirLayout plan shared
+                  runBuildBackendTargets
+                    verbosity
+                    distDirLayout
+                    plan
+                    shared
+                    buildSettings
+                    (buildBackendEnvironment operations verbosity result distDirLayout plan shared)
+                    (buildBackendExecutable operations verbosity result distDirLayout shared)
                 return (outcomes, result)
         , buildBackendEnvironment = \verbosity result distDirLayout plan shared unitId ->
             readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) plan shared unitId
         , buildBackendExecutable = \verbosity result _ shared elab component -> do
             let executable =
                   programResultLink result </> prettyShow (elabUnitId elab) </> "bin"
-                    </> unUnqualComponentName component <.> exeExtension (pkgConfigPlatform shared)
+                    </> buildBackendExecutableName elab component <.> exeExtension (pkgConfigPlatform shared)
             exists <- doesFileExist executable
             unless exists $ dieWithException verbosity $ BuildBackendMissingExecutable backend executable
             canonicalizePath executable

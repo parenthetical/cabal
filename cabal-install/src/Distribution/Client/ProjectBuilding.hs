@@ -95,10 +95,12 @@ import System.Semaphore (SemaphoreIdentifier)
 
 import Distribution.Client.Errors
 import Distribution.Simple.Flag (fromFlagOrDefault)
+import Distribution.Types.ComponentName (ComponentName (..))
+import Distribution.Types.UnqualComponentName (UnqualComponentName)
 
 import Distribution.Client.ProjectBuilding.PackageFileMonitor
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment)
-import Distribution.Client.ProjectBuilding.UnpackedPackage (annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, runBuildBackendUnitTargets)
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..))
+import Distribution.Client.ProjectBuilding.UnpackedPackage (BuildBackendUnitRuntime (..), annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, runBuildBackendUnitTargets)
 
 ------------------------------------------------------------------------------
 
@@ -473,9 +475,10 @@ rebuildTargets
           isRemote (RemoteSourceRepoPackage _ _) = True
           isRemote _ = False
 
--- | After a program backend built the plan, run the tests, benchmarks,
--- repls and haddocks of the units that have them, on the host. The other
--- units' outcomes are successes, since the backend built them.
+-- | After a program backend built the plan, run its tests and benchmarks
+-- from the returned artifacts, and its repls and haddocks through Cabal's
+-- existing host-configure path. The other units' outcomes are successes,
+-- since the backend built them.
 runBuildBackendTargets
   :: Verbosity
   -> DistDirLayout
@@ -483,8 +486,9 @@ runBuildBackendTargets
   -> ElaboratedSharedConfig
   -> BuildTimeSettings
   -> (UnitId -> IO BuildBackendEnvironment)
+  -> (ElaboratedConfiguredPackage -> UnqualComponentName -> IO FilePath)
   -> IO BuildOutcomes
-runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnvironment = do
+runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnvironment unitExecutable = do
   hostOutcomes <- for unitsWithHostTargets $ \elab ->
     fmap ((,) (elabUnitId elab)) $
       handle (\(e :: BuildFailure) -> return (Left e)) $ fmap Right $ do
@@ -492,9 +496,28 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
           LocalUnpackedPackage directory -> return directory
           _ -> annotateFailureNoLog ConfigureFailed $ fail $ "cabal runs the targets of local packages only, not of " ++ prettyShow (packageId elab)
         environment <- annotateFailureNoLog ConfigureFailed $ unitEnvironment (elabUnitId elab)
+        backendRuntime <-
+          if hasTestOrBenchmarkTargets elab && not (hasHostConfigureTargets elab)
+            then annotateFailureNoLog ConfigureFailed $ do
+              configurationFile <-
+                maybe
+                  (fail "the build backend did not return the unit's configuration")
+                  return
+                  (buildBackendConfigurationFile environment)
+              executablePaths <- for (testAndBenchmarkComponents elab) $ \component ->
+                unitExecutable elab component
+              case executablePaths of
+                [] -> fail "the build backend did not return a test or benchmark executable"
+                executablePath : _ ->
+                  return $ Just BuildBackendUnitRuntime
+                    { buildBackendUnitConfigurationFile = configurationFile
+                    , buildBackendUnitExecutableDirectory = takeDirectory executablePath
+                    , buildBackendUnitExecutablePaths = executablePaths
+                    }
+            else return Nothing
         let distdir = distBuildDirectory distDirLayout (elabDistDirParams shared elab)
             builddir = makeSymbolicPath (makeRelative (normalise srcdir) distdir)
-        runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan (ReadyPackage elab) environment (makeSymbolicPath srcdir) builddir
+        runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan (ReadyPackage elab) backendRuntime environment (makeSymbolicPath srcdir) builddir
   let builtOutcomes =
         Map.fromList
           [ (elabUnitId elab, Right backendBuiltResult)
@@ -505,10 +528,19 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
     unitsWithHostTargets =
       [ elab
       | InstallPlan.Configured elab <- InstallPlan.toList plan
-      , not (null (elabTestTargets elab))
-          || not (null (elabBenchTargets elab))
-          || not (null (elabReplTarget elab))
-          || not (null (elabHaddockTargets elab))
+      , hasTestOrBenchmarkTargets elab || hasHostConfigureTargets elab
+      ]
+    hasTestOrBenchmarkTargets elab =
+      not (null (elabTestTargets elab)) || not (null (elabBenchTargets elab))
+    hasHostConfigureTargets elab =
+      not (null (elabReplTarget elab)) || not (null (elabHaddockTargets elab))
+    testAndBenchmarkComponents elab =
+      [ name
+      | ComponentTarget componentName _ <- elabTestTargets elab ++ elabBenchTargets elab
+      , name <- case componentName of
+          CTestName testName -> [testName]
+          CBenchName benchmarkName -> [benchmarkName]
+          _ -> []
       ]
     backendBuiltResult =
       BuildResult

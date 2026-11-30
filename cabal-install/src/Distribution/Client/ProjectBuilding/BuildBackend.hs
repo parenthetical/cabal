@@ -27,9 +27,10 @@
 -- @PROGRAM compiler-description LINK@ names, instead of finding a compiler
 -- and programs on the host, and with the 'BuildBackendPkgConfigModules'
 -- that @PROGRAM pkg-config-modules@ prints, for the C libraries that units
--- find with pkg-config or list in @extra-libraries@. When cabal configures
--- a unit itself, for its tests, benchmarks or repl, it does so in the
--- 'BuildBackendEnvironment' that @PROGRAM unit-environment@ prints.
+-- find with pkg-config or list in @extra-libraries@. Tests and benchmarks
+-- use the artifacts in the 'BuildBackendEnvironment' that
+-- @PROGRAM unit-environment@ prints; repl and haddock still configure on the
+-- host in that environment.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
@@ -337,12 +338,12 @@ projectRelativePlan distDirLayout plan shared =
         , pkgConfigBuildBackendResultLink = fmap projectRelative (pkgConfigBuildBackendResultLink shared)
         }
 
--- | What a unit needs when cabal configures it itself: directories to
--- search for programs first, environment variables, the include and lib
--- directories of its @extra-libraries@, and the package database with
--- its dependencies, used instead of the inplace one. 'Nothing' for the
--- inherited path leaves it in place; 'Just' replaces it, so that the
--- programs cabal runs see the backend's programs rather than the host's.
+-- | What a unit needs when cabal runs its targets: directories to search
+-- for programs first, environment variables, the include and lib directories
+-- of its @extra-libraries@, the package database with its dependencies, and
+-- the configuration that the backend used to build it. 'Nothing' for the
+-- inherited path leaves it in place; 'Just' replaces it, so that the programs
+-- cabal runs see the backend's programs rather than the host's.
 data BuildBackendEnvironment = BuildBackendEnvironment
   { buildBackendInheritedPath :: Maybe FilePath
   , buildBackendProgramDirectories :: [FilePath]
@@ -350,6 +351,7 @@ data BuildBackendEnvironment = BuildBackendEnvironment
   , buildBackendExtraIncludeDirectories :: [FilePath]
   , buildBackendExtraLibDirectories :: [FilePath]
   , buildBackendPackageDatabase :: Maybe FilePath
+  , buildBackendConfigurationFile :: Maybe FilePath
   }
   deriving (Generic)
 
@@ -357,14 +359,14 @@ instance Binary BuildBackendEnvironment
 instance Structured BuildBackendEnvironment
 
 instance Semigroup BuildBackendEnvironment where
-  BuildBackendEnvironment inherited programs variables includes libs database <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' =
-    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database')
+  BuildBackendEnvironment inherited programs variables includes libs database configuration <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' configuration' =
+    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database') (configuration <|> configuration')
 
 instance Monoid BuildBackendEnvironment where
   mempty = noBuildBackendEnvironment
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
-noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing
+noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing
 
 -- | The configure flags with the backend's include and lib directories
 -- added, which Cabal also records in a library's registration.
