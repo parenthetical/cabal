@@ -41,6 +41,8 @@ module Distribution.Client.ProjectBuilding.BuildBackend
   , BuildBackendPkgConfigModules (..)
   , readBuildBackendPkgConfigDb
   , readBuildBackendCompilerDescriptionPath
+  , readBuildBackendCompilerDescription
+  , programBackendCompilerDescriptionPath
   , configureProgramBackendCompiler
   , programBackendGlobalPackages
   , writeCompilerDescription
@@ -209,16 +211,28 @@ readBuildBackendCompilerDescriptionPath verbosity distDirLayout backend = do
     [descriptionPath] -> return descriptionPath
     _ -> dieWithException verbosity $ BuildBackendUnreadableLine backend output
 
--- | The compiler and the programs of the build backend's compiler
--- description, instead of a compiler that cabal finds on the host. An
--- option that chooses a program is an error.
-configureProgramBackendCompiler :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO (Compiler, Platform, ProgramDb)
-configureProgramBackendCompiler verbosity distDirLayout backend projectConfig = do
+-- | The compiler, the programs and the global packages of the build
+-- backend's compiler description. An option that chooses a program is an
+-- error.
+readBuildBackendCompilerDescription
+  :: Verbosity
+  -> DistDirLayout
+  -> FilePath
+  -> ProjectConfig
+  -> IO (Compiler, Platform, ProgramDb, InstalledPackageIndex)
+readBuildBackendCompilerDescription verbosity distDirLayout backend projectConfig = do
   case buildBackendProgramChoices projectConfig of
     [] -> return ()
     programChoices -> dieWithException verbosity $ BuildBackendChoosesPrograms backend programChoices
+  readCompilerDescription
+    =<< programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig
+
+-- | The compiler and the programs of the build backend's compiler
+-- description, instead of a compiler that cabal finds on the host.
+configureProgramBackendCompiler :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO (Compiler, Platform, ProgramDb)
+configureProgramBackendCompiler verbosity distDirLayout backend projectConfig = do
   (compiler, platform, programDb, _globalPackages) <-
-    readCompilerDescription =<< programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig
+    readBuildBackendCompilerDescription verbosity distDirLayout backend projectConfig
   return (compiler, platform, programDb)
 
 programBackendGlobalPackages :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO InstalledPackageIndex
