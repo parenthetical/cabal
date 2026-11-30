@@ -2264,9 +2264,12 @@ executePlan
             targets
             elaboratedPlan
 
+    installDirTemplates <- projectInstallDirTemplates config
     pkgsBuildStatus <-
       rebuildTargetsDryRun
         distDirLayout
+        (cabalStoreDirLayout cabalDirLayout)
+        installDirTemplates
         elaboratedShared
         elaboratedPlan'
 
