@@ -651,6 +651,8 @@ instance Arbitrary ProjectConfigShared where
         <*> shrinker projectConfigActiveRepos
         <*> shrinker projectConfigIndexState
         <*> shrinker projectConfigStoreDir
+        <*> pure projectConfigBuildBackend
+        <*> pure projectConfigBuildBackendCompilerDescription
         <*> shrinkerPP preShrink_Constraints postShrink_Constraints projectConfigConstraints
         <*> shrinker projectConfigPreferences
         <*> shrinker projectConfigCabalVersion

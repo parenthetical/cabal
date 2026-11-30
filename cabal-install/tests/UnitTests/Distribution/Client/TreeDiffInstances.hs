@@ -9,6 +9,7 @@ import Distribution.Solver.Types.PackageConstraint
 import Distribution.Solver.Types.ProjectConfigPath
 import Distribution.Solver.Types.Settings
 
+import Distribution.Client.BuildBackend.Types
 import Distribution.Client.BuildReports.Types
 import Distribution.Client.CmdInstall.ClientInstallFlags
 import Distribution.Client.Dependency.Types
@@ -37,6 +38,7 @@ instance ToExpr ActiveRepos
 instance ToExpr AllowBootLibInstalls
 instance ToExpr AllowNewer
 instance ToExpr AllowOlder
+instance ToExpr BuildBackend
 instance ToExpr BuildReport
 instance ToExpr ClientInstallFlags
 instance ToExpr CombineStrategy
