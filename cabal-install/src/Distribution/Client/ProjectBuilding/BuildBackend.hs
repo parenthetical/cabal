@@ -12,11 +12,12 @@
 -- cabal runs the program in, so that two checkouts of a project give the
 -- program the same plan. The program builds the requested units and makes
 -- the request's result link a link to a directory that has a link to each
--- unit's installed files, by unit id: what @Setup copy@ installs under the
--- unit's prefix, with the library's package database entries in
--- @package.conf.d@, and the executables in @bin@. What the result link
--- points to has to stay as long as the link does. The program writes its
--- logs to standard error.
+-- unit's installed files, by unit id: what @Setup copy@ installs under
+-- the unit's prefix, with the library's package database entries in
+-- @package.conf.d@, the executables in @bin@, and the unit's configured
+-- build tree, including its documentation. What the result link points to
+-- has to stay as long as the link does. The program writes its logs to
+-- standard error.
 --
 -- cabal doesn't keep other state about a build: every @cabal build@ runs
 -- the program, and the commands that look for a unit's files look in the
@@ -27,10 +28,9 @@
 -- @PROGRAM compiler-description LINK@ names, instead of finding a compiler
 -- and programs on the host, and with the 'BuildBackendPkgConfigModules'
 -- that @PROGRAM pkg-config-modules@ prints, for the C libraries that units
--- find with pkg-config or list in @extra-libraries@. Tests, benchmarks and
--- repls use the artifacts in the 'BuildBackendEnvironment' that
--- @PROGRAM unit-environment@ prints; haddock still configures on the host in
--- that environment.
+-- find with pkg-config or list in @extra-libraries@. Tests, benchmarks,
+-- repls and haddocks use the artifacts in the 'BuildBackendEnvironment'
+-- that @PROGRAM unit-environment@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
@@ -89,8 +89,7 @@ import qualified Data.Map as Map
 import System.FilePath (makeRelative, takeDirectory, (</>))
 import System.IO (hClose)
 
--- | Build the plan's units with the backend, except those with a haddock
--- target, which cabal runs itself. The result link then keeps them.
+-- | Build the plan's units with the backend. The result link then keeps them.
 buildUnitsWithBackend
   :: Verbosity
   -> DistDirLayout
@@ -132,7 +131,6 @@ buildUnitsWithBackend verbosity distDirLayout backend plan shared
     resultUnits =
       [ elabUnitId elab
       | InstallPlan.Configured elab <- InstallPlan.toList plan
-      , null (elabHaddockTargets elab)
       ]
 
 -- | What cabal writes to the standard input of @PROGRAM install-executable@.
@@ -362,6 +360,7 @@ data BuildBackendEnvironment = BuildBackendEnvironment
   , buildBackendPackageDatabase :: Maybe FilePath
   , buildBackendConfigurationFile :: Maybe FilePath
   , buildBackendConfiguredBuildTree :: Maybe FilePath
+  , buildBackendHaddockDirectory :: Maybe FilePath
   }
   deriving (Generic)
 
@@ -369,14 +368,14 @@ instance Binary BuildBackendEnvironment
 instance Structured BuildBackendEnvironment
 
 instance Semigroup BuildBackendEnvironment where
-  BuildBackendEnvironment inherited programs variables includes libs database configuration buildTree <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' configuration' buildTree' =
-    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database') (configuration <|> configuration') (buildTree <|> buildTree')
+  BuildBackendEnvironment inherited programs variables includes libs database configuration buildTree haddockDirectory <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' configuration' buildTree' haddockDirectory' =
+    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database') (configuration <|> configuration') (buildTree <|> buildTree') (haddockDirectory <|> haddockDirectory')
 
 instance Monoid BuildBackendEnvironment where
   mempty = noBuildBackendEnvironment
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
-noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing Nothing
+noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing Nothing Nothing
 
 -- | The configure flags with the backend's include and lib directories
 -- added, which Cabal also records in a library's registration.

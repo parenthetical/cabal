@@ -461,7 +461,6 @@ buildAndRegisterUnpackedPackage
           setupHsHaddockFlags
             pkg
             pkgshared
-            buildTimeSettings
             (commonFlags $ haddockArgs v)
       haddockArgs v =
         flip filterHaddockArgs v $
@@ -602,16 +601,12 @@ buildInplaceUnpackedPackage
   verbosity
   distDirLayout@DistDirLayout
     { distPackageCacheDirectory
-    , distDirectory
-    , distHaddockOutputDir
     }
   maybe_semaphore
-  buildSettings@BuildTimeSettings{buildSettingHaddockOpen}
+  buildSettings
   registerLock
   cacheLock
-  pkgshared@ElaboratedSharedConfig
-    { pkgConfigPlatform = Platform _ os
-    }
+  pkgshared
   plan
   rpkg@(ReadyPackage pkg)
   ipiTVar
@@ -657,30 +652,11 @@ buildInplaceUnpackedPackage
             withFileMonitor runRepl
           PBHaddockPhase{runHaddock} -> do
             withFileMonitor runHaddock
-            let haddockTarget = elabHaddockForHackage pkg
-            when (haddockTarget == Cabal.ForHackage) $ do
-              let dest = distDirectory </> name <.> "tar.gz"
-                  name = haddockDirName haddockTarget (elabPkgDescription pkg)
-                  docDir =
-                    distBuildDirectory distDirLayout dparams
-                      </> "doc"
-                      </> "html"
-              Tar.createTarGzFile dest docDir name
-              notice verbosity $ "Documentation tarball created: " ++ dest
-
-            when (buildSettingHaddockOpen && haddockTarget /= Cabal.ForHackage) $ do
-              let dest = docDir </> "index.html"
-                  name = haddockDirName haddockTarget (elabPkgDescription pkg)
-                  docDir = case distHaddockOutputDir of
-                    Nothing -> distBuildDirectory distDirLayout dparams </> "doc" </> "html" </> name
-                    Just dir -> dir
-              catch
-                (void $ openBrowser dest)
-                ( \(_ :: ErrorCall) ->
-                    dieWithException verbosity $
-                      FindOpenProgramLocationErr $
-                        "Unsupported OS: " <> show os
-                )
+            let docDir = distBuildDirectory distDirLayout dparams </> "doc" </> "html"
+                browserDirectory = case distHaddockOutputDir distDirLayout of
+                  Nothing -> docDir </> haddockDirName (elabHaddockForHackage pkg) (elabPkgDescription pkg)
+                  Just dir -> dir
+            presentHaddock verbosity distDirLayout buildSettings pkgshared pkg docDir browserDirectory
           PBInstallPhase{runCopy = _runCopy, runRegister} -> do
             -- PURPOSELY omitted: no copy!
 
@@ -813,6 +789,93 @@ buildInplaceUnpackedPackage
                 info verbosity "whenReRegister: nothing to register"
             | otherwise -> action
 
+-- | Create a for-hackage tarball and open the generated documentation.
+presentHaddock
+  :: Verbosity
+  -> DistDirLayout
+  -> BuildTimeSettings
+  -> ElaboratedSharedConfig
+  -> ElaboratedConfiguredPackage
+  -> FilePath
+  -> FilePath
+  -> IO ()
+presentHaddock verbosity distDirLayout buildSettings shared pkg docDir browserDirectory = do
+  let haddockTarget = elabHaddockForHackage pkg
+      name = haddockDirName haddockTarget (elabPkgDescription pkg)
+  when (haddockTarget == Cabal.ForHackage) $ do
+    let dest = distDirectory distDirLayout </> name <.> "tar.gz"
+    Tar.createTarGzFile dest docDir name
+    notice verbosity $ "Documentation tarball created: " ++ dest
+
+  when (buildSettingHaddockOpen buildSettings && haddockTarget /= Cabal.ForHackage) $ do
+    let Platform _ os = pkgConfigPlatform shared
+    catch
+      (void $ openBrowser (browserDirectory </> "index.html"))
+      ( \(_ :: ErrorCall) ->
+          dieWithException verbosity $
+            FindOpenProgramLocationErr $
+              "Unsupported OS: " <> show os
+      )
+
+-- | The path below a unit's @doc/html@ directory of the component whose
+-- documentation Cabal opens.
+haddockComponentDirectory :: ElaboratedConfiguredPackage -> FilePath
+haddockComponentDirectory pkg =
+  case elabHaddockTargets pkg of
+    ComponentTarget componentName _ : _ -> componentDirectory componentName
+    [] -> packageDirectory
+  where
+    packageDirectory = haddockDirName (elabHaddockForHackage pkg) (elabPkgDescription pkg)
+    componentDirectory = \case
+      CLibName LMainLibName -> packageDirectory
+      CLibName (LSubLibName name) -> packageDirectory </> prettyShow name
+      CExeName name -> packageDirectory </> prettyShow name
+      CTestName name -> packageDirectory </> prettyShow name
+      CBenchName name -> packageDirectory </> prettyShow name
+      CFLibName name -> packageDirectory </> prettyShow name
+
+-- | Materialize and present a unit's documentation from the backend's result.
+presentBackendHaddock
+  :: Verbosity
+  -> DistDirLayout
+  -> BuildTimeSettings
+  -> ElaboratedSharedConfig
+  -> ElaboratedConfiguredPackage
+  -> BuildBackendEnvironment
+  -> IO ()
+presentBackendHaddock verbosity distDirLayout buildSettings shared pkg environment = do
+  documentationDirectory <-
+    maybe
+      (fail "the build backend did not return the unit's documentation")
+      return
+      (buildBackendHaddockDirectory environment)
+  documentationExists <- doesDirectoryExist documentationDirectory
+  unless documentationExists $
+    fail $ "the build backend's documentation directory does not exist: " ++ documentationDirectory
+  let componentDirectory = haddockComponentDirectory pkg
+      outputDirectory = distHaddockOutputDir distDirLayout
+      browserDirectory = maybe documentationDirectory id outputDirectory </> componentDirectory
+  for_ outputDirectory $ \directory -> do
+    createDirectoryIfMissingVerbose verbosity True directory
+    copyDirectoryRecursive verbosity documentationDirectory directory
+  let forHackage = elabHaddockForHackage pkg == Cabal.ForHackage
+      stagingDirectory =
+        distDirectory distDirLayout
+          </> "build-backend"
+          </> "haddock"
+          </> prettyShow (packageId pkg)
+  when forHackage $ do
+    createDirectoryIfMissingVerbose verbosity True stagingDirectory
+    copyDirectoryRecursive verbosity documentationDirectory stagingDirectory
+  presentHaddock
+    verbosity
+    distDirLayout
+    buildSettings
+    shared
+    pkg
+    (if forHackage then stagingDirectory else documentationDirectory)
+    browserDirectory
+
 -- | The backend artifacts that Cabal's test and benchmark runners need.
 data BuildBackendUnitRuntime = BuildBackendUnitRuntime
   { buildBackendUnitConfigurationFile :: FilePath
@@ -826,9 +889,10 @@ data BuildBackendReplRuntime = BuildBackendReplRuntime
   , buildBackendReplConfiguredBuildTree :: FilePath
   }
 
--- | Run the tests, benchmarks, repl or haddock of a unit that a program
--- backend built. Tests, benchmarks and repls use the configuration and build
--- artifacts returned by the backend. Haddock keeps its host configure.
+-- | Run the tests, benchmarks or repl of a unit that a program backend
+-- built, and present the documentation that the backend generated. Tests,
+-- benchmarks and repls use the configuration and build artifacts returned by
+-- the backend.
 runBuildBackendUnitTargets
   :: Verbosity
   -> DistDirLayout
@@ -852,6 +916,7 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
       backendConfigurationFile =
         (buildBackendReplConfigurationFile <$> backendReplRuntime)
           <|> (buildBackendUnitConfigurationFile <$> backendTestRuntime)
+      hasHaddockTargets = not (null (elabHaddockTargets pkg))
       restoreBuildTree source destination = do
         let destinationPath = interpretSymbolicPath (Just srcdir) destination
         removePathForcibly destinationPath
@@ -903,6 +968,7 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
             relocated{Cabal.withPrograms = programsWithInheritedPath}
   installedPackages <- case runtimeLocalBuildInfo of
     Just _ -> return mempty
+    Nothing | hasHaddockTargets -> return mempty
     Nothing ->
       IndexUtils.getInstalledPackages
         verbosity
@@ -929,6 +995,7 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
       Nothing
       $ \case
         PBConfigurePhase{runConfigure} -> case runtimeLocalBuildInfo of
+          Nothing | hasHaddockTargets -> return Nothing
           Nothing -> runConfigure
           Just Nothing ->
             annotateFailureNoLog ConfigureFailed $ do
@@ -948,14 +1015,16 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
               Cabal.writePersistBuildConfig (Just srcdir) builddir configured
               return (Just configured)
         PBBuildPhase{} -> return ()
-        PBHaddockPhase{runHaddock} -> void runHaddock
+        PBHaddockPhase{} -> return ()
         PBReplPhase{runRepl} -> void runRepl
         PBInstallPhase{} -> return ()
         PBTestPhase{runTest} -> runTest
         PBBenchPhase{runBench} -> runBench
+  when hasHaddockTargets $
+    presentBackendHaddock verbosity distDirLayout buildSettings shared pkg environment
   return
     BuildResult
-      { buildResultDocs = DocsNotTried
+      { buildResultDocs = if hasHaddockTargets then DocsOk else DocsNotTried
       , buildResultTests = TestsNotTried
       , buildResultLogFile = Nothing
       , buildResultBenchmark = deferredBenchmark

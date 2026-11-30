@@ -89,7 +89,7 @@ import Control.Exception (assert, handle, try)
 import Data.Either (isLeft)
 import qualified Distribution.Client.IndexUtils as IndexUtils
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
-import System.Directory (doesDirectoryExist, doesFileExist, renameDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, removePathForcibly, renameDirectory)
 import System.FilePath (makeRelative, normalise, takeDirectory, takeFileName, (<.>), (</>))
 import System.Semaphore (SemaphoreIdentifier)
 
@@ -476,9 +476,8 @@ rebuildTargets
           isRemote _ = False
 
 -- | After a program backend built the plan, run its tests, benchmarks and
--- repls from the returned artifacts, and its haddocks through Cabal's existing
--- host-configure path. The other units' outcomes are successes, since the
--- backend built them.
+-- repls and present its haddocks from the returned artifacts. The other
+-- units' outcomes are successes, since the backend built them.
 runBuildBackendTargets
   :: Verbosity
   -> DistDirLayout
@@ -489,6 +488,8 @@ runBuildBackendTargets
   -> (ElaboratedConfiguredPackage -> UnqualComponentName -> IO FilePath)
   -> IO BuildOutcomes
 runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnvironment unitExecutable = do
+  when (any hasHaddockTargets unitsWithHostTargets) $
+    removePathForcibly (distDirectory distDirLayout </> "build-backend" </> "haddock")
   hostOutcomes <- for unitsWithHostTargets $ \elab ->
     fmap ((,) (elabUnitId elab)) $
       handle (\(e :: BuildFailure) -> return (Left e)) $ fmap Right $ do
@@ -496,11 +497,11 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
           LocalUnpackedPackage directory -> return directory
           _ -> annotateFailureNoLog ConfigureFailed $ fail $ "cabal runs the targets of local packages only, not of " ++ prettyShow (packageId elab)
         let purpose
-              | hasReplTargets elab && not (hasHaddockTargets elab) = BuildBackendRepl
+              | hasReplTargets elab = BuildBackendRepl
               | otherwise = BuildBackendTestBenchmark
         environment <- annotateFailureNoLog ConfigureFailed $ unitEnvironment purpose (elabUnitId elab)
         backendTestRuntime <-
-          if hasTestOrBenchmarkTargets elab && not (hasHaddockTargets elab)
+          if hasTestOrBenchmarkTargets elab
             then annotateFailureNoLog ConfigureFailed $ do
               configurationFile <- requireConfiguration environment
               executablePaths <- for (testAndBenchmarkComponents elab) $ \component ->
@@ -515,7 +516,7 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
                     }
             else return Nothing
         backendReplRuntime <-
-          if hasReplTargets elab && not (hasHaddockTargets elab)
+          if hasReplTargets elab
             then annotateFailureNoLog ConfigureFailed $ do
               configurationFile <- requireConfiguration environment
               configuredBuildTree <-
