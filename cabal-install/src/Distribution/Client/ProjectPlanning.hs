@@ -803,7 +803,7 @@ rebuildInstallPlan
               (packageLocationsSignature solverPlan)
               $ getPackageSourceHashes verbosity withRepoCtx solverPlan
 
-          defaultInstallDirs <- liftIO $ userInstallDirTemplates compiler
+          defaultInstallDirs <- liftIO userInstallDirTemplates
           -- Configure the compiler ProgramDb now (once for the entire project),
           -- to avoid repeatedly doing this once per package.
           configuredCompilerProgDb <- liftIO $ configureAllKnownPrograms verbosity compilerProgDb
@@ -3961,12 +3961,9 @@ elabSetupBuildType elab =
 -- | To be used for the input for elaborateInstallPlan.
 --
 -- TODO: [code cleanup] make InstallDirs.defaultInstallDirs pure.
-userInstallDirTemplates
-  :: Compiler
-  -> IO InstallDirs.InstallDirTemplates
-userInstallDirTemplates compiler = do
+userInstallDirTemplates :: IO InstallDirs.InstallDirTemplates
+userInstallDirTemplates =
   InstallDirs.defaultInstallDirs
-    (compilerFlavor compiler)
     True -- user install
     False -- unused
 
