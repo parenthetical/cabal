@@ -63,13 +63,11 @@ import Distribution.Solver.Types.PackageIndex
   ( PackageIndex
   , elemByPackageName
   )
-import Distribution.Solver.Types.PkgConfigDb
-  ( PkgConfigDb
-  , readPkgConfigDb
-  )
+import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb)
 import Distribution.Solver.Types.Settings
 import Distribution.Solver.Types.SourcePackage
 
+import Distribution.Client.PkgConfigDb (readPkgConfigDb)
 import Distribution.Client.SavedFlags (readCommandFlags, writeCommandFlags)
 import Distribution.Package
   ( Package (..)

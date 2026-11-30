@@ -127,10 +127,10 @@ import Distribution.Client.HttpUtils
 import Distribution.Client.JobControl
 import Distribution.Client.PackageHash
 import Distribution.Client.BuildBackend
-  ( buildBackendResultLink
+  ( BuildBackendToolchain (..)
+  , buildBackendResultLink
   , buildBackendStore
-  , buildBackendPkgConfigDb
-  , buildBackendGlobalPackages
+  , buildBackendToolchain
   , buildBackendUnitProgramPathExtra
   , configureBuildBackendCompiler
   , projectBuildBackend
@@ -614,7 +614,7 @@ rebuildInstallPlan
               $ do
                 compilerEtc <- phaseConfigureCompiler projectConfig
                 _ <- phaseConfigurePrograms projectConfig compilerEtc
-                (solverPlan, pkgConfigDB, totalIndexState, activeRepos) <-
+                (solverPlan, toolchain, totalIndexState, activeRepos) <-
                   phaseRunSolver
                     projectConfig
                     compilerEtc
@@ -625,8 +625,7 @@ rebuildInstallPlan
                   ) <-
                   phaseElaboratePlan
                     projectConfig
-                    compilerEtc
-                    pkgConfigDB
+                    toolchain
                     solverPlan
                     localPackages
 
@@ -698,7 +697,7 @@ rebuildInstallPlan
         -> (Compiler, Platform, ProgramDb)
         -> [PackageSpecifier UnresolvedSourcePackage]
         -> InstalledPackageIndex
-        -> Rebuild (SolverInstallPlan, Maybe PkgConfigDb, IndexUtils.TotalIndexState, IndexUtils.ActiveRepos)
+        -> Rebuild (SolverInstallPlan, BuildBackendToolchain, IndexUtils.TotalIndexState, IndexUtils.ActiveRepos)
       phaseRunSolver
         projectConfig@ProjectConfig
           { projectConfigShared
@@ -718,12 +717,13 @@ rebuildInstallPlan
             , programDbSignature progdb
             )
             $ do
-              installedPkgIndex <-
-                buildBackendGlobalPackages
+              toolchain <-
+                buildBackendToolchain
                   (projectBuildBackend projectConfigShared)
                   verbosity
                   distDirLayout
                   projectConfig
+                  (compiler, platform, progdb)
                   (getInstalledPackages verbosity compiler progdb platform corePackageDbs)
               (sourcePkgDb, tis, ar) <-
                 getSourcePackages
@@ -731,7 +731,6 @@ rebuildInstallPlan
                   withRepoCtx
                   (solverSettingIndexState solverSettings)
                   (solverSettingActiveRepos solverSettings)
-              pkgConfigDB <- buildBackendPkgConfigDb (projectBuildBackend projectConfigShared) verbosity progdb
 
               -- TODO: [code cleanup] it'd be better if the Compiler contained the
               -- ConfiguredPrograms that it needs, rather than relying on the progdb
@@ -744,18 +743,18 @@ rebuildInstallPlan
                   foldProgress logMsg (pure . Left) (pure . Right) $
                     solveProjectPlan
                       verbosity
-                      compiler
-                      platform
-                      (installedPackages <> installedPkgIndex)
+                      (toolchainCompiler toolchain)
+                      (toolchainPlatform toolchain)
+                      (installedPackages <> toolchainGlobalPackages toolchain)
                       sourcePkgDb
-                      pkgConfigDB
+                      (toolchainPkgConfigDb toolchain)
                       projectConfig
                       localPackages
                 case planOrError of
                   Left msg -> do
-                    reportPlanningFailure projectConfig compiler platform localPackages
+                    reportPlanningFailure projectConfig (toolchainCompiler toolchain) (toolchainPlatform toolchain) localPackages
                     dieWithException verbosity $ PhaseRunSolverErr msg
-                  Right plan -> return (plan, pkgConfigDB, tis, ar)
+                  Right plan -> return (plan, toolchain, tis, ar)
           where
             corePackageDbs :: PackageDBStackCWD
             corePackageDbs =
@@ -777,8 +776,7 @@ rebuildInstallPlan
       phaseElaboratePlan
         :: HasCallStack
         => ProjectConfig
-        -> (Compiler, Platform, ProgramDb)
-        -> Maybe PkgConfigDb
+        -> BuildBackendToolchain
         -> SolverInstallPlan
         -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
         -> Rebuild
@@ -790,8 +788,12 @@ rebuildInstallPlan
           { projectConfigShared
           , projectConfigBuildOnly
           }
-        (compiler, platform, compilerProgDb)
-        pkgConfigDB
+        BuildBackendToolchain
+          { toolchainCompiler = compiler
+          , toolchainPlatform = platform
+          , toolchainProgramDb = compilerProgDb
+          , toolchainPkgConfigDb = pkgConfigDB
+          }
         solverPlan
         localPackages = do
           liftIO $ debug verbosity "Elaborating the install plan..."

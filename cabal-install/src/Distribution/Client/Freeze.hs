@@ -44,6 +44,7 @@ import Distribution.Client.SolverInstallPlan
   , SolverPlanPackage
   )
 import qualified Distribution.Client.SolverInstallPlan as SolverInstallPlan
+import Distribution.Client.PkgConfigDb (readPkgConfigDb)
 import Distribution.Client.Targets
 import Distribution.Client.Types
 

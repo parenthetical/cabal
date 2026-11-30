@@ -5,6 +5,7 @@
 -- that cabal finds on the host, and the host's pkg-config modules.
 module Distribution.Client.BuildBackend.Host
   ( configureHostCompiler
+  , hostBuildBackendToolchain
   , programsMonitorFiles
   , getPkgConfigDb
   ) where
@@ -12,18 +13,21 @@ module Distribution.Client.BuildBackend.Host
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
+import Distribution.Client.BuildBackend.Types (BuildBackendToolchain (..))
 import Distribution.Client.DistDirLayout (DistDirLayout (..))
 import Distribution.Client.FileMonitor (MonitorFilePath, monitorFileSearchPath, newFileMonitor)
+import Distribution.Client.PkgConfigDb (getPkgConfigDbDirs, readPkgConfigDb)
 import Distribution.Client.ProjectConfig.Types (MapLast (..), PackageConfig (..), ProjectConfig (..), ProjectConfigShared (..))
 import Distribution.Client.RebuildMonad (Rebuild, monitorDirectoryStatus, monitorFiles, rerunIfChanged)
 import Distribution.Simple.Compiler (Compiler)
 import qualified Distribution.Simple.Configure as Cabal
 import Distribution.Simple.Flag (flagToMaybe)
+import Distribution.Simple.PackageIndex (InstalledPackageIndex)
 import Distribution.Simple.Program (ConfiguredProgram (..), programPath)
 import Distribution.Simple.Program.Db (ProgramDb, clearUnconfiguredPrograms, configuredPrograms, defaultProgramDb, prependProgramSearchPath, userSpecifyPaths)
 import Distribution.Simple.Program.Find (getSystemSearchPath)
 import Distribution.Simple.Utils (info)
-import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb, getPkgConfigDbDirs, readPkgConfigDb)
+import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb)
 import Distribution.System (Platform)
 import Distribution.Utils.NubList (fromNubList)
 
@@ -190,6 +194,23 @@ programsMonitorFiles progdb =
         (programMonitorFiles prog)
         (programPath prog)
   ]
+
+hostBuildBackendToolchain
+  :: Verbosity
+  -> (Compiler, Platform, ProgramDb)
+  -> Rebuild InstalledPackageIndex
+  -> Rebuild BuildBackendToolchain
+hostBuildBackendToolchain verbosity (compiler, platform, programDb) readHostPackageDbs = do
+  globalPackages <- readHostPackageDbs
+  pkgConfigDb <- getPkgConfigDb verbosity programDb
+  return
+    BuildBackendToolchain
+      { toolchainCompiler = compiler
+      , toolchainPlatform = platform
+      , toolchainProgramDb = programDb
+      , toolchainGlobalPackages = globalPackages
+      , toolchainPkgConfigDb = pkgConfigDb
+      }
 
 getPkgConfigDb :: Verbosity -> ProgramDb -> Rebuild (Maybe PkgConfigDb)
 getPkgConfigDb verbosity progdb = do

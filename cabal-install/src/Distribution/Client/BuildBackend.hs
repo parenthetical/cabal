@@ -6,8 +6,7 @@ module Distribution.Client.BuildBackend
   , projectBuildBackend
   , buildBackendCompilerDescription
   , configureBuildBackendCompiler
-  , buildBackendPkgConfigDb
-  , buildBackendGlobalPackages
+  , buildBackendToolchain
   , buildBackendStore
   , buildBackendResultLink
   ) where
@@ -15,7 +14,7 @@ module Distribution.Client.BuildBackend
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
-import Distribution.Client.BuildBackend.Host (configureHostCompiler, getPkgConfigDb)
+import Distribution.Client.BuildBackend.Host (configureHostCompiler, hostBuildBackendToolchain)
 import Distribution.Client.BuildBackend.Types
 import Distribution.Client.DistDirLayout (DistDirLayout (..), StoreDirLayout)
 import Distribution.Client.ProjectBuilding.BuildBackend
@@ -30,7 +29,6 @@ import Distribution.Simple.Compiler (Compiler)
 import Distribution.Simple.Flag (fromFlagOrDefault)
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
 import Distribution.Simple.Program.Db (ProgramDb)
-import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb)
 import Distribution.System (Platform)
 
 import Control.Monad.IO.Class (liftIO)
@@ -54,23 +52,30 @@ configureBuildBackendCompiler HostBuildBackend verbosity distDirLayout projectCo
 configureBuildBackendCompiler (ProgramBuildBackend backend) verbosity distDirLayout projectConfig =
   liftIO $ configureProgramBackendCompiler verbosity distDirLayout backend projectConfig
 
--- | The pkg-config modules that the solver counts as present.
-buildBackendPkgConfigDb :: BuildBackend -> Verbosity -> ProgramDb -> Rebuild (Maybe PkgConfigDb)
-buildBackendPkgConfigDb HostBuildBackend verbosity programDb = getPkgConfigDb verbosity programDb
-buildBackendPkgConfigDb (ProgramBuildBackend backend) verbosity _ = Just <$> readBuildBackendPkgConfigDb verbosity backend
-
--- | A program backend's compiler description has the global packages, so
--- planning doesn't run the compiler's ghc-pkg.
-buildBackendGlobalPackages
+-- | The compiler, programs and package databases used for planning. A
+-- program backend gets global packages from its compiler description and
+-- pkg-config modules from its @PROGRAM pkg-config-modules@ response.
+buildBackendToolchain
   :: BuildBackend
   -> Verbosity
   -> DistDirLayout
   -> ProjectConfig
+  -> (Compiler, Platform, ProgramDb)
   -> Rebuild InstalledPackageIndex
-  -> Rebuild InstalledPackageIndex
-buildBackendGlobalPackages HostBuildBackend _ _ _ readHostPackageDbs = readHostPackageDbs
-buildBackendGlobalPackages (ProgramBuildBackend backend) verbosity distDirLayout projectConfig _ =
-  liftIO $ programBackendGlobalPackages verbosity distDirLayout backend projectConfig
+  -> Rebuild BuildBackendToolchain
+buildBackendToolchain HostBuildBackend verbosity _ _ compilerTriple readHostPackageDbs =
+  hostBuildBackendToolchain verbosity compilerTriple readHostPackageDbs
+buildBackendToolchain (ProgramBuildBackend backend) verbosity distDirLayout projectConfig (compiler, platform, programDb) _ = do
+  globalPackages <- liftIO $ programBackendGlobalPackages verbosity distDirLayout backend projectConfig
+  pkgConfigDb <- Just <$> readBuildBackendPkgConfigDb verbosity backend
+  return
+    BuildBackendToolchain
+      { toolchainCompiler = compiler
+      , toolchainPlatform = platform
+      , toolchainProgramDb = programDb
+      , toolchainGlobalPackages = globalPackages
+      , toolchainPkgConfigDb = pkgConfigDb
+      }
 
 -- | The store that cabal installs units in and plans with. A program
 -- backend keeps its builds itself, so its plans are made without one.

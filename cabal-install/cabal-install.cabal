@@ -179,6 +179,7 @@ library
         Distribution.Client.ManpageFlags
         Distribution.Client.NixStyleOptions
         Distribution.Client.PackageHash
+        Distribution.Client.PkgConfigDb
         Distribution.Client.ParseUtils
         Distribution.Client.ProjectBuilding
         Distribution.Client.ProjectBuilding.BuildBackend
