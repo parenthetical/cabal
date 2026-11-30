@@ -18,6 +18,7 @@ module Distribution.Client.ProjectBuilding.UnpackedPackage
   , buildAndInstallUnpackedPackage
   , runBuildBackendUnitTargets
   , BuildBackendUnitRuntime (..)
+  , BuildBackendReplRuntime (..)
 
     -- ** Auxiliary definitions
   , buildAndRegisterUnpackedPackage
@@ -125,7 +126,7 @@ import Control.Concurrent.STM (TVar, atomically, modifyTVar, newTVarIO)
 import Control.Exception (ErrorCall, Handler (..), SomeAsyncException, assert, catches, onException)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import GHC.Clock (getMonotonicTime)
-import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesDirectoryExist, getPermissions, listDirectory, removePathForcibly, setOwnerWritable, setPermissions)
 import System.FilePath (dropDrive, normalise, takeDirectory, takeFileName, (<.>), (</>))
 import System.IO (Handle, IOMode (AppendMode), withFile)
 import System.Semaphore (SemaphoreIdentifier)
@@ -819,10 +820,15 @@ data BuildBackendUnitRuntime = BuildBackendUnitRuntime
   , buildBackendUnitExecutablePaths :: [FilePath]
   }
 
+-- | The configuration and built tree that Cabal's REPL runner needs.
+data BuildBackendReplRuntime = BuildBackendReplRuntime
+  { buildBackendReplConfigurationFile :: FilePath
+  , buildBackendReplConfiguredBuildTree :: FilePath
+  }
+
 -- | Run the tests, benchmarks, repl or haddock of a unit that a program
--- backend built. Tests and benchmarks use the configuration and executable
--- paths returned by the backend. Repl and haddock keep their host configure.
--- Nothing is built or registered on the host.
+-- backend built. Tests, benchmarks and repls use the configuration and build
+-- artifacts returned by the backend. Haddock keeps its host configure.
 runBuildBackendUnitTargets
   :: Verbosity
   -> DistDirLayout
@@ -831,53 +837,70 @@ runBuildBackendUnitTargets
   -> ElaboratedInstallPlan
   -> ElaboratedReadyPackage
   -> Maybe BuildBackendUnitRuntime
+  -> Maybe BuildBackendReplRuntime
   -> BuildBackendEnvironment
   -> SymbolicPath CWD (Dir Pkg)
   -> SymbolicPath Pkg (Dir Dist)
   -> IO BuildResult
-runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpkg@(ReadyPackage pkg) backendRuntime environment srcdir builddir = do
+runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpkg@(ReadyPackage pkg) backendTestRuntime backendReplRuntime environment srcdir builddir = do
   createDirectoryIfMissingVerbose verbosity True $ interpretSymbolicPath (Just srcdir) builddir
   registerLock <- newLock
   cacheLock <- newLock
   let sharedWithBackendPackageDatabase = case buildBackendPackageDatabase environment of
         Just database -> shared{pkgConfigInplacePackageDB = SpecificPackageDB database}
         Nothing -> shared
-  runtimeLocalBuildInfo <- for backendRuntime $ \runtime ->
+      backendConfigurationFile =
+        (buildBackendReplConfigurationFile <$> backendReplRuntime)
+          <|> (buildBackendUnitConfigurationFile <$> backendTestRuntime)
+      restoreBuildTree source destination = do
+        let destinationPath = interpretSymbolicPath (Just srcdir) destination
+        removePathForcibly destinationPath
+        createDirectoryIfMissingVerbose verbosity True destinationPath
+        copyDirectoryRecursive verbosity source destinationPath
+        copiedFiles <- getDirectoryContentsRecursive destinationPath
+        for_ copiedFiles $ \file -> do
+          permissions <- getPermissions (destinationPath </> file)
+          setPermissions (destinationPath </> file) (setOwnerWritable True permissions)
+  runtimeLocalBuildInfo <- for backendConfigurationFile $ \configurationFile ->
     annotateFailureNoLog ConfigureFailed $ do
       configuredOrError <-
         Cabal.tryGetPersistBuildConfig Nothing
-          (makeSymbolicPath (takeDirectory (buildBackendUnitConfigurationFile runtime)))
-      configured <- case configuredOrError of
-        Right localBuildInfo -> return (Just localBuildInfo)
-        Left Cabal.ConfigStateFileBadVersion{} -> return Nothing
+          (makeSymbolicPath (takeDirectory configurationFile))
+      case configuredOrError of
+        Left Cabal.ConfigStateFileBadVersion{} -> do
+          for_ backendReplRuntime $ \runtime ->
+            restoreBuildTree (buildBackendReplConfiguredBuildTree runtime) (makeSymbolicPath "dist")
+          return Nothing
         Left err -> throwIO err
-      for configured $ \localBuildInfo -> do
-        let configFlags = Cabal.configFlags localBuildInfo
-            commonFlags = Cabal.configCommonFlags configFlags
-            relocated = localBuildInfo
-              { Cabal.configFlags = configFlags
-                  { Cabal.configCommonFlags = commonFlags
-                      { Cabal.setupWorkingDir = Cabal.Flag srcdir
-                      , Cabal.setupDistPref = Cabal.Flag builddir
-                      }
-                  }
-              }
-            extraPath =
-              buildBackendProgramDirectories environment
-                ++ elabExeDependencyPaths pkg
-                ++ elabProgramPathExtra pkg
-            extraEnv =
-              dataDirsEnvironmentForPlan distDirLayout plan
-                ++ [(name, Just value) | (name, value) <- buildBackendVariables environment]
-        programs <-
-          prependProgramSearchPath verbosity extraPath extraEnv
-            (setProgramSearchPath [] (restoreProgramDb builtinPrograms (Cabal.withPrograms relocated)))
-        programsWithInheritedPath <-
-          updatePathProgDbWith (buildBackendInheritedPath environment) verbosity programs
-        Cabal.replacePackageDatabases
-          verbosity
-          (map (fmap makeSymbolicPath) (elabPackageDBStack sharedWithBackendPackageDatabase pkg))
-          relocated{Cabal.withPrograms = programsWithInheritedPath}
+        Right localBuildInfo -> do
+          for_ backendReplRuntime $ \runtime ->
+            restoreBuildTree (buildBackendReplConfiguredBuildTree runtime) builddir
+          let configFlags = Cabal.configFlags localBuildInfo
+              commonFlags = Cabal.configCommonFlags configFlags
+              relocated = localBuildInfo
+                { Cabal.configFlags = configFlags
+                    { Cabal.configCommonFlags = commonFlags
+                        { Cabal.setupWorkingDir = Cabal.Flag srcdir
+                        , Cabal.setupDistPref = Cabal.Flag builddir
+                        }
+                    }
+                }
+              extraPath =
+                buildBackendProgramDirectories environment
+                  ++ elabExeDependencyPaths pkg
+                  ++ elabProgramPathExtra pkg
+              extraEnv =
+                dataDirsEnvironmentForPlan distDirLayout plan
+                  ++ [(name, Just value) | (name, value) <- buildBackendVariables environment]
+          programs <-
+            prependProgramSearchPath verbosity extraPath extraEnv
+              (setProgramSearchPath [] (restoreProgramDb builtinPrograms (Cabal.withPrograms relocated)))
+          programsWithInheritedPath <-
+            updatePathProgDbWith (buildBackendInheritedPath environment) verbosity programs
+          fmap Just $ Cabal.replacePackageDatabases
+            verbosity
+            (map (fmap makeSymbolicPath) (elabPackageDBStack sharedWithBackendPackageDatabase pkg))
+            relocated{Cabal.withPrograms = programsWithInheritedPath}
   installedPackages <- case runtimeLocalBuildInfo of
     Just _ -> return mempty
     Nothing ->
@@ -900,7 +923,7 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
       rpkg
       ipiTVar
       environment
-      (buildBackendUnitExecutableDirectory <$> backendRuntime)
+      (buildBackendUnitExecutableDirectory <$> backendTestRuntime)
       srcdir
       builddir
       Nothing
@@ -909,10 +932,11 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
           Nothing -> runConfigure
           Just Nothing ->
             annotateFailureNoLog ConfigureFailed $ do
-              for_ backendRuntime $ \runtime -> do
+              for_ backendConfigurationFile $ \configurationFile ->
                 copyFile
-                  (buildBackendUnitConfigurationFile runtime)
+                  configurationFile
                   (interpretSymbolicPath (Just srcdir) (Cabal.localBuildInfoFile builddir))
+              for_ backendTestRuntime $ \runtime ->
                 for_ (buildBackendUnitExecutablePaths runtime) $ \executable -> do
                   let name = takeFileName executable
                       destination = interpretSymbolicPath (Just srcdir) (makeSymbolicPath ("dist" </> "build" </> name </> name))

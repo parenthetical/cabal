@@ -23,6 +23,7 @@ import qualified Distribution.Compat.Graph as Graph
 import Distribution.Client.ProjectBuilding (rebuildTargets, rebuildTargetsDryRun, runBuildBackendTargets)
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( BuildBackendEnvironment
+  , BuildBackendPurpose
   , buildUnitsWithBackend
   , noBuildBackendEnvironment
   , readBuildBackendUnitEnvironment
@@ -81,6 +82,7 @@ data BuildBackendOperations = BuildBackendOperations
       -> DistDirLayout
       -> ElaboratedInstallPlan
       -> ElaboratedSharedConfig
+      -> BuildBackendPurpose
       -> UnitId
       -> IO BuildBackendEnvironment
   -- ^ The artifacts and environment in which cabal runs a unit's tests,
@@ -111,7 +113,7 @@ hostBuildBackend =
     , buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings ->
         (,HostBuildBackendResult)
           <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings
-    , buildBackendEnvironment = \_ _ _ _ _ _ -> return noBuildBackendEnvironment
+    , buildBackendEnvironment = \_ _ _ _ _ _ _ -> return noBuildBackendEnvironment
     , buildBackendExecutable = \_ _ distDirLayout shared elab component ->
         let executable = unUnqualComponentName component
          in return (binDirectoryFor distDirLayout shared elab executable </> executable)
@@ -152,8 +154,8 @@ programBuildBackend backend = operations
                     (buildBackendEnvironment operations verbosity result distDirLayout plan shared)
                     (buildBackendExecutable operations verbosity result distDirLayout shared)
                 return (outcomes, result)
-        , buildBackendEnvironment = \verbosity result distDirLayout plan shared unitId ->
-            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) plan shared unitId
+        , buildBackendEnvironment = \verbosity result distDirLayout plan shared purpose unitId ->
+            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) plan shared purpose unitId
         , buildBackendExecutable = \verbosity result _ shared elab component -> do
             let executable =
                   programResultLink result </> prettyShow (elabUnitId elab) </> "bin"

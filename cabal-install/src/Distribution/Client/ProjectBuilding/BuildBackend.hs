@@ -27,16 +27,17 @@
 -- @PROGRAM compiler-description LINK@ names, instead of finding a compiler
 -- and programs on the host, and with the 'BuildBackendPkgConfigModules'
 -- that @PROGRAM pkg-config-modules@ prints, for the C libraries that units
--- find with pkg-config or list in @extra-libraries@. Tests and benchmarks
--- use the artifacts in the 'BuildBackendEnvironment' that
--- @PROGRAM unit-environment@ prints; repl and haddock still configure on the
--- host in that environment.
+-- find with pkg-config or list in @extra-libraries@. Tests, benchmarks and
+-- repls use the artifacts in the 'BuildBackendEnvironment' that
+-- @PROGRAM unit-environment@ prints; haddock still configures on the host in
+-- that environment.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
   , installExecutableWithBackend
   , InstallExecutableRequest (..)
   , UnitEnvironmentRequest (..)
+  , BuildBackendPurpose (..)
   , BuildBackendPkgConfigModules (..)
   , readBuildBackendPkgConfigDb
   , readBuildBackendCompilerDescriptionPath
@@ -88,9 +89,8 @@ import qualified Data.Map as Map
 import System.FilePath (makeRelative, takeDirectory, (</>))
 import System.IO (hClose)
 
--- | Build the plan's units with the backend, except those with a repl or
--- haddock target, which cabal runs itself. The result link then keeps
--- them.
+-- | Build the plan's units with the backend, except those with a haddock
+-- target, which cabal runs itself. The result link then keeps them.
 buildUnitsWithBackend
   :: Verbosity
   -> DistDirLayout
@@ -132,7 +132,6 @@ buildUnitsWithBackend verbosity distDirLayout backend plan shared
     resultUnits =
       [ elabUnitId elab
       | InstallPlan.Configured elab <- InstallPlan.toList plan
-      , null (elabReplTarget elab)
       , null (elabHaddockTargets elab)
       ]
 
@@ -284,16 +283,26 @@ data BuildUnitsRequest = BuildUnitsRequest
 instance Binary BuildUnitsRequest
 instance Structured BuildUnitsRequest
 
+-- | The host targets whose artifacts and environment cabal requests.
+data BuildBackendPurpose
+  = BuildBackendTestBenchmark
+  | BuildBackendRepl
+  deriving (Generic)
+
+instance Binary BuildBackendPurpose
+instance Structured BuildBackendPurpose
+
 -- | What cabal writes to the standard input of @PROGRAM unit-environment@:
 -- the plan, the result link of the build that has the unit's
--- dependencies, the unit that cabal configures, and the directory whose
--- links keep the environment's paths alive.
+-- dependencies, the unit whose targets cabal runs, the targets' purpose, and
+-- the directory whose links keep the environment's paths alive.
 data UnitEnvironmentRequest = UnitEnvironmentRequest
   { unitEnvironmentPlan :: ElaboratedInstallPlan
   , unitEnvironmentSharedConfig :: ElaboratedSharedConfig
   , unitEnvironmentResultLink :: FilePath
   , unitEnvironmentUnit :: UnitId
   , unitEnvironmentLinksDirectory :: FilePath
+  , unitEnvironmentPurpose :: BuildBackendPurpose
   }
   deriving (Generic)
 
@@ -352,6 +361,7 @@ data BuildBackendEnvironment = BuildBackendEnvironment
   , buildBackendExtraLibDirectories :: [FilePath]
   , buildBackendPackageDatabase :: Maybe FilePath
   , buildBackendConfigurationFile :: Maybe FilePath
+  , buildBackendConfiguredBuildTree :: Maybe FilePath
   }
   deriving (Generic)
 
@@ -359,14 +369,14 @@ instance Binary BuildBackendEnvironment
 instance Structured BuildBackendEnvironment
 
 instance Semigroup BuildBackendEnvironment where
-  BuildBackendEnvironment inherited programs variables includes libs database configuration <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' configuration' =
-    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database') (configuration <|> configuration')
+  BuildBackendEnvironment inherited programs variables includes libs database configuration buildTree <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' configuration' buildTree' =
+    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database') (configuration <|> configuration') (buildTree <|> buildTree')
 
 instance Monoid BuildBackendEnvironment where
   mempty = noBuildBackendEnvironment
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
-noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing
+noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing Nothing
 
 -- | The configure flags with the backend's include and lib directories
 -- added, which Cabal also records in a library's registration.
@@ -393,12 +403,13 @@ readBuildBackendUnitEnvironment
   -- ^ The result link of the build that has the unit's dependencies.
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
+  -> BuildBackendPurpose
   -> UnitId
   -> IO BuildBackendEnvironment
-readBuildBackendUnitEnvironment verbosity distDirLayout backend resultLink plan shared unitId = do
+readBuildBackendUnitEnvironment verbosity distDirLayout backend resultLink plan shared purpose unitId = do
   createDirectoryIfMissingVerbose verbosity True (distBuildBackendUnitEnvironmentsDirectory distDirLayout)
   let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
-      request = UnitEnvironmentRequest requestPlan requestShared resultLink unitId environmentDirectory
+      request = UnitEnvironmentRequest requestPlan requestShared resultLink unitId environmentDirectory purpose
   (output, errors, exitCode) <-
     rawSystemStdInOut
       verbosity

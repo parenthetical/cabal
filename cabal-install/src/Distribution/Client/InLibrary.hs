@@ -294,8 +294,8 @@ repl
   -> LocalBuildInfo
   -> [String]
   -> IO [MonitorFilePath]
-repl verbHandles flags lbi _args =
-  repl_setupHooks preBuildHook verbHandles pkgDescr lbi flags Cabal.knownSuffixHandlers []
+repl verbHandles flags lbi args =
+  repl_setupHooks preBuildHook verbHandles pkgDescr lbi flags Cabal.knownSuffixHandlers args
   where
     preBuildHook = ExternalHooksExe.buildTypePreBuildHooks verbHandles mbWorkDir distPref bt
     pkgDescr = localPkgDescr lbi

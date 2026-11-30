@@ -99,8 +99,8 @@ import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.UnqualComponentName (UnqualComponentName)
 
 import Distribution.Client.ProjectBuilding.PackageFileMonitor
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..))
-import Distribution.Client.ProjectBuilding.UnpackedPackage (BuildBackendUnitRuntime (..), annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, runBuildBackendUnitTargets)
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPurpose (..))
+import Distribution.Client.ProjectBuilding.UnpackedPackage (BuildBackendReplRuntime (..), BuildBackendUnitRuntime (..), annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, runBuildBackendUnitTargets)
 
 ------------------------------------------------------------------------------
 
@@ -475,17 +475,17 @@ rebuildTargets
           isRemote (RemoteSourceRepoPackage _ _) = True
           isRemote _ = False
 
--- | After a program backend built the plan, run its tests and benchmarks
--- from the returned artifacts, and its repls and haddocks through Cabal's
--- existing host-configure path. The other units' outcomes are successes,
--- since the backend built them.
+-- | After a program backend built the plan, run its tests, benchmarks and
+-- repls from the returned artifacts, and its haddocks through Cabal's existing
+-- host-configure path. The other units' outcomes are successes, since the
+-- backend built them.
 runBuildBackendTargets
   :: Verbosity
   -> DistDirLayout
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> BuildTimeSettings
-  -> (UnitId -> IO BuildBackendEnvironment)
+  -> (BuildBackendPurpose -> UnitId -> IO BuildBackendEnvironment)
   -> (ElaboratedConfiguredPackage -> UnqualComponentName -> IO FilePath)
   -> IO BuildOutcomes
 runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnvironment unitExecutable = do
@@ -495,15 +495,14 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
         srcdir <- case elabPkgSourceLocation elab of
           LocalUnpackedPackage directory -> return directory
           _ -> annotateFailureNoLog ConfigureFailed $ fail $ "cabal runs the targets of local packages only, not of " ++ prettyShow (packageId elab)
-        environment <- annotateFailureNoLog ConfigureFailed $ unitEnvironment (elabUnitId elab)
-        backendRuntime <-
-          if hasTestOrBenchmarkTargets elab && not (hasHostConfigureTargets elab)
+        let purpose
+              | hasReplTargets elab && not (hasHaddockTargets elab) = BuildBackendRepl
+              | otherwise = BuildBackendTestBenchmark
+        environment <- annotateFailureNoLog ConfigureFailed $ unitEnvironment purpose (elabUnitId elab)
+        backendTestRuntime <-
+          if hasTestOrBenchmarkTargets elab && not (hasHaddockTargets elab)
             then annotateFailureNoLog ConfigureFailed $ do
-              configurationFile <-
-                maybe
-                  (fail "the build backend did not return the unit's configuration")
-                  return
-                  (buildBackendConfigurationFile environment)
+              configurationFile <- requireConfiguration environment
               executablePaths <- for (testAndBenchmarkComponents elab) $ \component ->
                 unitExecutable elab component
               case executablePaths of
@@ -515,9 +514,23 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
                     , buildBackendUnitExecutablePaths = executablePaths
                     }
             else return Nothing
+        backendReplRuntime <-
+          if hasReplTargets elab && not (hasHaddockTargets elab)
+            then annotateFailureNoLog ConfigureFailed $ do
+              configurationFile <- requireConfiguration environment
+              configuredBuildTree <-
+                maybe
+                  (fail "the build backend did not return the unit's configured build tree")
+                  return
+                  (buildBackendConfiguredBuildTree environment)
+              return $ Just BuildBackendReplRuntime
+                { buildBackendReplConfigurationFile = configurationFile
+                , buildBackendReplConfiguredBuildTree = configuredBuildTree
+                }
+            else return Nothing
         let distdir = distBuildDirectory distDirLayout (elabDistDirParams shared elab)
             builddir = makeSymbolicPath (makeRelative (normalise srcdir) distdir)
-        runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan (ReadyPackage elab) backendRuntime environment (makeSymbolicPath srcdir) builddir
+        runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan (ReadyPackage elab) backendTestRuntime backendReplRuntime environment (makeSymbolicPath srcdir) builddir
   let builtOutcomes =
         Map.fromList
           [ (elabUnitId elab, Right backendBuiltResult)
@@ -528,12 +541,17 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
     unitsWithHostTargets =
       [ elab
       | InstallPlan.Configured elab <- InstallPlan.toList plan
-      , hasTestOrBenchmarkTargets elab || hasHostConfigureTargets elab
+      , hasTestOrBenchmarkTargets elab || hasReplTargets elab || hasHaddockTargets elab
       ]
     hasTestOrBenchmarkTargets elab =
       not (null (elabTestTargets elab)) || not (null (elabBenchTargets elab))
-    hasHostConfigureTargets elab =
-      not (null (elabReplTarget elab)) || not (null (elabHaddockTargets elab))
+    hasReplTargets elab = not (null (elabReplTarget elab))
+    hasHaddockTargets elab = not (null (elabHaddockTargets elab))
+    requireConfiguration environment =
+      maybe
+        (fail "the build backend did not return the unit's configuration")
+        return
+        (buildBackendConfigurationFile environment)
     testAndBenchmarkComponents elab =
       [ name
       | ComponentTarget componentName _ <- elabTestTargets elab ++ elabBenchTargets elab
