@@ -26,6 +26,7 @@ module Distribution.Client.ProjectPlanning.Types
   , buildBackendBinDirectory
   , elabRequiresRegistration
   , elabPackageDBStack
+  , elabPackageDBStackWithInplaceDB
   , elabInstallDirs
   , elabInstallDirsInStore
   , storeInstallDirs
@@ -202,14 +203,6 @@ data ElaboratedSharedConfig = ElaboratedSharedConfig
   , pkgConfigReplOptions :: ReplOptions
   , pkgConfigPackageSources :: Map PackageId ElaboratedPackageSource
   -- ^ Package-level information shared by all components and instantiations.
-  , pkgConfigStorePackageDB :: Maybe PackageDBCWD
-  -- ^ 'Nothing' when the plan isn't made for a store.
-  , pkgConfigInplacePackageDB :: PackageDBCWD
-  -- ^ The dist directory's database, for packages built in place.
-  , pkgConfigStoreDirectory :: Maybe FilePath
-  -- ^ The store's directory for 'pkgConfigCompiler'. 'Nothing' when the
-  -- plan isn't made for a store.
-  , pkgConfigInplaceInstallDirs :: InstallDirs.InstallDirTemplates
   , pkgConfigBuildBackendResultLink :: Maybe FilePath
   -- ^ The link that keeps a program backend's latest build. 'Nothing'
   -- for the host backend, whose units stay in their build directories.
@@ -397,21 +390,48 @@ normaliseConfiguredPackage ElaboratedSharedConfig{pkgConfigCompilerProgs} pkg =
 
 -- | The user's, the store's and, for an inplace package, the project's
 -- package databases. They're used to configure, build and register the
--- package and to build its setup script.
-elabPackageDBStack :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> PackageDBStackCWD
-elabPackageDBStack shared elab =
-  interpretPackageDbFlags False (elabPackageDbs elab)
-    ++ maybeToList (pkgConfigStorePackageDB shared)
-    ++ [pkgConfigInplacePackageDB shared | isInplaceBuildStyle (elabBuildStyle elab)]
+-- package and to build its setup script. The store layout is 'Nothing' for
+-- a plan that was made without one.
+elabPackageDBStack
+  :: DistDirLayout
+  -> Maybe StoreDirLayout
+  -> ElaboratedSharedConfig
+  -> ElaboratedConfiguredPackage
+  -> PackageDBStackCWD
+elabPackageDBStack distDirLayout storeDirLayout shared =
+  elabPackageDBStackWithInplaceDB
+    (distPackageDB distDirLayout (compilerId compiler))
+    storeDirLayout
+    compiler
+  where
+    compiler = pkgConfigCompiler shared
+
+-- | The package databases of a unit that has a database of its own in place
+-- of the dist directory's, such as a program backend's unit.
+elabPackageDBStackWithInplaceDB
+  :: PackageDBCWD
+  -> Maybe StoreDirLayout
+  -> Compiler
+  -> ElaboratedConfiguredPackage
+  -> PackageDBStackCWD
+elabPackageDBStackWithInplaceDB inplacePackageDB storeDirLayout compiler elab =
+  maybe
+    (interpretPackageDbFlags False (elabPackageDbs elab))
+    (\store -> storePackageDBStack store compiler (elabPackageDbs elab))
+    storeDirLayout
+    ++ [inplacePackageDB | isInplaceBuildStyle (elabBuildStyle elab)]
 
 -- | Where a package is installed. A package that isn't built in place is
 -- installed in the store, so it has no install directories in a plan that
--- isn't made for a store.
+-- isn't made for a store. A package that is built in place uses the
+-- project's install directory templates.
 elabInstallDirs
-  :: ElaboratedSharedConfig
+  :: Maybe InstallDirs.InstallDirTemplates
+  -> Maybe StoreDirLayout
+  -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> Maybe (InstallDirs.InstallDirs FilePath)
-elabInstallDirs shared elab
+elabInstallDirs installDirTemplates storeDirLayout shared elab
   | isInplaceBuildStyle (elabBuildStyle elab) =
       Just
         ( InstallDirs.absoluteInstallDirs
@@ -420,7 +440,10 @@ elabInstallDirs shared elab
             (compilerInfo (pkgConfigCompiler shared))
             InstallDirs.NoCopyDest
             (pkgConfigPlatform shared)
-            (pkgConfigInplaceInstallDirs shared)
+            ( fromMaybe
+                (error "elabInstallDirs: an inplace package needs install directory templates")
+                installDirTemplates
+            )
         )
           { -- absoluteInstallDirs sets these as 'undefined' but we have
             -- to use them as "Setup.hs configure" args
@@ -429,15 +452,18 @@ elabInstallDirs shared elab
           , InstallDirs.datasubdir = ""
           }
   | otherwise =
-      storeInstallDirs (elabUnitId elab) <$> pkgConfigStoreDirectory shared
+      ( \store ->
+          storeInstallDirs store (pkgConfigCompiler shared) (elabUnitId elab)
+      )
+        <$> storeDirLayout
 
 -- | The install directories of a package in the store, given the store's
--- directory for the compiler.
-storeInstallDirs :: UnitId -> FilePath -> InstallDirs.InstallDirs FilePath
-storeInstallDirs unitid store =
+-- layout.
+storeInstallDirs :: StoreDirLayout -> Compiler -> UnitId -> InstallDirs.InstallDirs FilePath
+storeInstallDirs storeDirLayout compiler unitid =
   InstallDirs.InstallDirs{..}
   where
-    prefix = store </> prettyShow unitid
+    prefix = storePackageDirectory storeDirLayout compiler unitid
     bindir = prefix </> "bin"
     libdir = prefix </> "lib"
     libsubdir = ""
@@ -446,7 +472,7 @@ storeInstallDirs unitid store =
     --       command size limit of macOSs mach-o linker.
     --       See also @PackageHash.hashedInstalledPackageIdVeryShort@
     dynlibdir
-      | buildOS == OSX = store </> "lib"
+      | buildOS == OSX = storeDirectory storeDirLayout compiler </> "lib"
       | otherwise = libdir
     bytecodelibdir = libdir
     flibdir = libdir
@@ -464,13 +490,12 @@ storeInstallDirs unitid store =
 -- | The install directories of a package that the builder installs. The
 -- builder always has a store.
 elabInstallDirsInStore
-  :: ElaboratedSharedConfig
+  :: StoreDirLayout
+  -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> InstallDirs.InstallDirs FilePath
-elabInstallDirsInStore shared elab =
-  fromMaybe
-    (error "elabInstallDirsInStore: the plan was not made for a store")
-    (elabInstallDirs shared elab)
+elabInstallDirsInStore storeDirLayout shared elab =
+  storeInstallDirs storeDirLayout (pkgConfigCompiler shared) (elabUnitId elab)
 
 -- | The package/component contains/is a library and so must be registered
 elabRequiresRegistration :: ElaboratedConfiguredPackage -> Bool

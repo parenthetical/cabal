@@ -79,6 +79,7 @@ libraryConfigureInputsFromElabPackage
   -> BuildType
   -> ProgramDb
   -> ElaboratedSharedConfig
+  -> PackageDBStackCWD
   -> ElaboratedReadyPackage
   -> InstalledPackageIndex
   -> [String]
@@ -90,11 +91,12 @@ libraryConfigureInputsFromElabPackage
   progDb
   -- NB: don't use the ProgramDb from the ElaboratedSharedConfig;
   -- that one is only for the compiler itself and not for the package.
-  shared@ElaboratedSharedConfig
+  ElaboratedSharedConfig
     { pkgConfigPlatform = plat
     , pkgConfigCompiler = compil
     , pkgConfigPackageSources = sources
     }
+  packageDBs
   (ReadyPackage pkg)
   ipi
   userTargets =
@@ -122,7 +124,7 @@ libraryConfigureInputsFromElabPackage
             , LBC.withPrograms = progDb
             , LBC.withBuildOptions = elabBuildOptions pkg
             }
-      , packageDBStack = elabPackageDBStack shared pkg
+      , packageDBStack = packageDBs
       , packageDescription = pkgDescr
       , gPackageDescription = gpkgDescr
       , flagAssignment = elabFlagAssignment pkg

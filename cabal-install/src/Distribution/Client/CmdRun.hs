@@ -49,6 +49,7 @@ import Distribution.Client.ProjectConfig.Types
   ( ProjectConfig (projectConfigShared)
   , ProjectConfigShared (projectConfigProgPathExtra)
   )
+import Distribution.Client.DistDirLayout (CabalDirLayout (..))
 import Distribution.Client.ProjectOrchestration hiding (targetsMap)
 import qualified Distribution.Client.ProjectOrchestration as Orchestration (targetsMap)
 import Distribution.Client.ProjectPlanning
@@ -306,6 +307,7 @@ runAction flags targetAndArgs globalFlags = do
             verbosity
             buildResult
             (distDirLayout baseCtx)
+            (cabalStoreDirLayout (cabalDirLayout baseCtx))
             (elaboratedShared buildCtx)
             pkg
             selectedComponent
@@ -321,7 +323,7 @@ runAction flags targetAndArgs globalFlags = do
         , let pkg_descr = elabPkgDescription pkg
         , thisExe : _ <- filter ((== exeName) . unUnqualComponentName . PD.exeName) $ PD.executables pkg_descr
         , let thisExeBI = PD.buildInfo thisExe =
-            [ binDirectoryFor (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg depExeNm
+            [ binDirectoryFor (distDirLayout baseCtx) (Just (cabalStoreDirLayout (cabalDirLayout baseCtx))) (elaboratedShared buildCtx) pkg depExeNm
             | depExe <- getAllInternalToolDependencies pkg_descr thisExeBI
             , let depExeNm = unUnqualComponentName depExe
             ]

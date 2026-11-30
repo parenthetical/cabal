@@ -20,12 +20,13 @@ import Distribution.Client.BuildBackend.Types
 import Distribution.Client.DistDirLayout (DistDirLayout (..), StoreDirLayout)
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( configureProgramBackendCompiler
-  , programBackendGlobalPackages
+  , programBackendCompilerDescriptionPath
+  , readBuildBackendCompilerDescription
   , readBuildBackendCompilerDescriptionPath
   , readBuildBackendPkgConfigDb
   )
 import Distribution.Client.ProjectConfig.Types (ProjectConfig, ProjectConfigShared (..))
-import Distribution.Client.RebuildMonad (Rebuild)
+import Distribution.Client.RebuildMonad (Rebuild, monitorFileHashed, monitorFiles)
 import Distribution.Simple.Compiler (Compiler)
 import Distribution.Simple.Flag (fromFlagOrDefault)
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
@@ -74,20 +75,29 @@ configureBuildBackendCompiler (ProgramBuildBackend backend) verbosity distDirLay
   liftIO $ configureProgramBackendCompiler verbosity distDirLayout backend projectConfig
 
 -- | The compiler, programs and package databases used for planning. A
--- program backend gets global packages from its compiler description and
--- pkg-config modules from its @PROGRAM pkg-config-modules@ response.
+-- program backend gets the compiler, the programs and the global packages
+-- from its compiler description, and the pkg-config modules from its
+-- @PROGRAM pkg-config-modules@ response.
 buildBackendToolchain
   :: BuildBackend
   -> Verbosity
   -> DistDirLayout
   -> ProjectConfig
-  -> (Compiler, Platform, ProgramDb)
-  -> Rebuild InstalledPackageIndex
+  -> Rebuild (Compiler, Platform, ProgramDb)
+  -> ((Compiler, Platform, ProgramDb) -> Rebuild InstalledPackageIndex)
   -> Rebuild BuildBackendToolchain
-buildBackendToolchain HostBuildBackend verbosity _ _ compilerTriple readHostPackageDbs =
-  hostBuildBackendToolchain verbosity compilerTriple readHostPackageDbs
-buildBackendToolchain (ProgramBuildBackend backend) verbosity distDirLayout projectConfig (compiler, platform, programDb) _ = do
-  globalPackages <- liftIO $ programBackendGlobalPackages verbosity distDirLayout backend projectConfig
+buildBackendToolchain HostBuildBackend verbosity _ _ compilerTriple readHostPackageDbs = do
+  triple <- compilerTriple
+  globalPackages <- readHostPackageDbs triple
+  hostBuildBackendToolchain verbosity triple (pure globalPackages)
+buildBackendToolchain (ProgramBuildBackend backend) verbosity distDirLayout projectConfig _ _ = do
+  descriptionPath <-
+    liftIO $ programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig
+  -- The backend writes the description at this path. A rewrite in place is
+  -- an input to planning, so monitor the contents, not only the path.
+  monitorFiles [monitorFileHashed descriptionPath]
+  (compiler, platform, programDb, globalPackages) <-
+    liftIO $ readBuildBackendCompilerDescription verbosity distDirLayout backend projectConfig
   pkgConfigDb <- Just <$> readBuildBackendPkgConfigDb verbosity backend
   return
     BuildBackendToolchain

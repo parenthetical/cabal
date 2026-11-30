@@ -44,7 +44,6 @@ module Distribution.Client.ProjectBuilding.BuildBackend
   , readBuildBackendCompilerDescription
   , programBackendCompilerDescriptionPath
   , configureProgramBackendCompiler
-  , programBackendGlobalPackages
   , writeCompilerDescription
   , readCompilerDescription
   , buildBackendProgramChoices
@@ -235,12 +234,6 @@ configureProgramBackendCompiler verbosity distDirLayout backend projectConfig = 
     readBuildBackendCompilerDescription verbosity distDirLayout backend projectConfig
   return (compiler, platform, programDb)
 
-programBackendGlobalPackages :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO InstalledPackageIndex
-programBackendGlobalPackages verbosity distDirLayout backend projectConfig = do
-  (_compiler, _platform, _programDb, globalPackages) <-
-    readCompilerDescription =<< programBackendCompilerDescriptionPath verbosity distDirLayout backend projectConfig
-  return globalPackages
-
 -- | The compiler description that cabal asked the backend for at the start
 -- of the command, or the backend's answer now.
 programBackendCompilerDescriptionPath :: Verbosity -> DistDirLayout -> FilePath -> ProjectConfig -> IO FilePath
@@ -353,10 +346,7 @@ projectRelativePlan distDirLayout plan shared =
       remoteLocation -> remoteLocation
     projectRelativeShared =
       shared
-        { pkgConfigStorePackageDB = fmap (fmap projectRelative) (pkgConfigStorePackageDB shared)
-        , pkgConfigInplacePackageDB = fmap projectRelative (pkgConfigInplacePackageDB shared)
-        , pkgConfigStoreDirectory = fmap projectRelative (pkgConfigStoreDirectory shared)
-        , pkgConfigBuildBackendResultLink = fmap projectRelative (pkgConfigBuildBackendResultLink shared)
+        { pkgConfigBuildBackendResultLink = fmap projectRelative (pkgConfigBuildBackendResultLink shared)
         }
 
 -- | What a unit needs when cabal runs its targets: directories to search

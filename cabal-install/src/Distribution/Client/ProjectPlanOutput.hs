@@ -87,22 +87,24 @@ import Distribution.Simple.Program.GHC (packageDbArgsDb)
 -- This is for the benefit of debugging and external tools like editors.
 writePlanExternalRepresentation
   :: DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> IO ()
 writePlanExternalRepresentation
   distDirLayout
+  storeDirLayout
   elaboratedInstallPlan
   elaboratedSharedConfig =
     writeFileAtomic (distProjectCacheFile distDirLayout "plan.json")
       $ BB.toLazyByteString
         . J.encodeToBuilder
-      $ encodePlanAsJson distDirLayout elaboratedInstallPlan elaboratedSharedConfig
+      $ encodePlanAsJson distDirLayout storeDirLayout elaboratedInstallPlan elaboratedSharedConfig
 
 -- | Renders a subset of the elaborated install plan in a semi-stable JSON
 -- format.
-encodePlanAsJson :: DistDirLayout -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> J.Value
-encodePlanAsJson distDirLayout elaboratedInstallPlan elaboratedSharedConfig =
+encodePlanAsJson :: DistDirLayout -> Maybe StoreDirLayout -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> J.Value
+encodePlanAsJson distDirLayout storeDirLayout elaboratedInstallPlan elaboratedSharedConfig =
   -- TODO: [nice to have] include all of the sharedPackageConfig and all of
   --      the parts of the elaboratedInstallPlan
   J.object
@@ -315,7 +317,7 @@ encodePlanAsJson distDirLayout elaboratedInstallPlan elaboratedSharedConfig =
               | isInplaceBuildStyle (elabBuildStyle elab) =
                   dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
               | otherwise =
-                  InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> prettyShow s <.> exeExtension plat
+                  InstallDirs.bindir (installDirsInStore elab) </> prettyShow s <.> exeExtension plat
 
         flib_file' :: Pretty a => a -> [J.Pair]
         flib_file' s =
@@ -327,7 +329,7 @@ encodePlanAsJson distDirLayout elaboratedInstallPlan elaboratedSharedConfig =
               | isInplaceBuildStyle (elabBuildStyle elab) =
                   dist_dir </> "build" </> prettyShow s </> ("lib" ++ prettyShow s) <.> dllExtension plat
               | otherwise =
-                  InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> ("lib" ++ prettyShow s) <.> dllExtension plat
+                  InstallDirs.bindir (installDirsInStore elab) </> ("lib" ++ prettyShow s) <.> dllExtension plat
 
     comp2str :: ComponentDeps.Component -> String
     comp2str = prettyShow
@@ -340,6 +342,12 @@ encodePlanAsJson distDirLayout elaboratedInstallPlan elaboratedSharedConfig =
 
     jdisplay :: Pretty a => a -> J.Value
     jdisplay = J.String . prettyShow
+
+    installDirsInStore elab =
+      maybe
+        (error "encodePlanAsJson: the plan was not made for a store")
+        (\store -> elabInstallDirsInStore store elaboratedSharedConfig elab)
+        storeDirLayout
 
 -----------------------------------------------------------------------------
 -- Project status
@@ -813,6 +821,8 @@ writePackagesUpToDateCacheFile DistDirLayout{distProjectCacheFile} upToDate =
 createPackageEnvironmentAndArgs
   :: Verbosity
   -> FilePath
+  -> DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> PostBuildProjectStatus
@@ -820,6 +830,8 @@ createPackageEnvironmentAndArgs
 createPackageEnvironmentAndArgs
   verbosity
   path
+  distDirLayout
+  storeDirLayout
   elaboratedPlan
   elaboratedShared
   buildStatus
@@ -828,6 +840,8 @@ createPackageEnvironmentAndArgs
           envFileM <-
             writePlanGhcEnvironment
               path
+              distDirLayout
+              storeDirLayout
               elaboratedPlan
               elaboratedShared
               buildStatus
@@ -846,12 +860,16 @@ createPackageEnvironmentAndArgs
 
 writePlanGhcEnvironment
   :: FilePath
+  -> DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> PostBuildProjectStatus
   -> IO (Maybe FilePath)
 writePlanGhcEnvironment
   path
+  distDirLayout
+  storeDirLayout
   elaboratedInstallPlan
   elaboratedShared@ElaboratedSharedConfig
     { pkgConfigCompiler = compiler
@@ -867,6 +885,8 @@ writePlanGhcEnvironment
             (compilerVersion compiler)
             ( renderGhcEnvironmentFile
                 path
+                distDirLayout
+                storeDirLayout
                 elaboratedInstallPlan
                 elaboratedShared
                 postBuildStatus
@@ -875,16 +895,20 @@ writePlanGhcEnvironment
 -- environments, e.g. like a global project, but we would not put the
 -- env file in the home dir, rather it lives under ~/.ghc/
 
-writePlanGhcEnvironment _ _ _ _ = return Nothing
+writePlanGhcEnvironment _ _ _ _ _ _ = return Nothing
 
 renderGhcEnvironmentFile
   :: FilePath
+  -> DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> PostBuildProjectStatus
   -> [GhcEnvironmentFileEntry FilePath]
 renderGhcEnvironmentFile
   projectRootDir
+  distDirLayout
+  storeDirLayout
   elaboratedInstallPlan
   elaboratedShared
   postBuildStatus =
@@ -901,11 +925,12 @@ renderGhcEnvironmentFile
       unitIds = selectGhcEnvironmentFileLibraries postBuildStatus
       packageDBs =
         relativePackageDBPaths projectRootDir $
-          selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan
+          selectGhcEnvironmentFilePackageDbs distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan
 
 argsEquivalentOfGhcEnvironmentFile
   :: ElaboratedSharedConfig
   -> DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedInstallPlan
   -> PostBuildProjectStatus
   -> [String]
@@ -918,12 +943,14 @@ argsEquivalentOfGhcEnvironmentFile elaboratedShared =
 argsEquivalentOfGhcEnvironmentFileGhc
   :: ElaboratedSharedConfig
   -> DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedInstallPlan
   -> PostBuildProjectStatus
   -> [String]
 argsEquivalentOfGhcEnvironmentFileGhc
   elaboratedShared
   distDirLayout
+  storeDirLayout
   elaboratedInstallPlan
   postBuildStatus =
     clearPackageDbStackFlag
@@ -934,7 +961,7 @@ argsEquivalentOfGhcEnvironmentFileGhc
       packageIds = selectGhcEnvironmentFileLibraries postBuildStatus
       packageDBs =
         relativePackageDBPaths projectRootDir $
-          selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan
+          selectGhcEnvironmentFilePackageDbs distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan
       -- TODO use proper flags? but packageDbArgsDb is private
       clearPackageDbStackFlag = ["-clear-package-db", "-global-package-db"]
       packageIdFlag uid = ["-package-id", prettyShow uid]
@@ -990,8 +1017,8 @@ selectGhcEnvironmentFileLibraries PostBuildProjectStatus{..} =
         elabRequiresRegistration pkg
           && installedUnitId pkg `Set.member` packagesProbablyUpToDate
 
-selectGhcEnvironmentFilePackageDbs :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> PackageDBStackCWD
-selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan =
+selectGhcEnvironmentFilePackageDbs :: DistDirLayout -> Maybe StoreDirLayout -> ElaboratedSharedConfig -> ElaboratedInstallPlan -> PackageDBStackCWD
+selectGhcEnvironmentFilePackageDbs distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan =
   -- If we have any inplace packages then their package db stack is the
   -- one we should use since it'll include the store + the local db but
   -- it's certainly possible to have no local inplace packages
@@ -1002,7 +1029,7 @@ selectGhcEnvironmentFilePackageDbs elaboratedShared elaboratedInstallPlan =
   where
     checkSamePackageDBs :: [ElaboratedConfiguredPackage] -> PackageDBStackCWD
     checkSamePackageDBs pkgs =
-      case ordNub (map (elabPackageDBStack elaboratedShared) pkgs) of
+      case ordNub (map (elabPackageDBStack distDirLayout storeDirLayout elaboratedShared) pkgs) of
         [packageDbs] -> packageDbs
         [] -> []
         _ ->

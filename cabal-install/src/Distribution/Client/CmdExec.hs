@@ -14,8 +14,11 @@ module Distribution.Client.CmdExec
   , execCommand
   ) where
 
+import Distribution.Client.BuildBackend (buildBackendStore, projectBuildBackend)
 import Distribution.Client.DistDirLayout
-  ( DistDirLayout (..)
+  ( CabalDirLayout (..)
+  , DistDirLayout (..)
+  , StoreDirLayout
   )
 import Distribution.Client.InstallPlan
   ( GenericPlanPackage (..)
@@ -191,6 +194,7 @@ execAction flags extraArgs globalFlags = do
             argsEquivalentOfGhcEnvironmentFile
               (elaboratedShared buildCtx)
               (distDirLayout baseCtx)
+              (buildBackendStore (projectBuildBackend (projectConfigShared (projectConfig baseCtx))) (cabalStoreDirLayout (cabalDirLayout baseCtx)))
               (elaboratedPlanOriginal buildCtx)
               buildStatus
           programIsConfiguredCompiler =
@@ -257,6 +261,8 @@ withTempEnvFile verbosity baseCtx buildCtx buildStatus action = do
           createPackageEnvironmentAndArgs
             verbosity
             tmpDir
+            (distDirLayout baseCtx)
+            (buildBackendStore (projectBuildBackend (projectConfigShared (projectConfig baseCtx))) (cabalStoreDirLayout (cabalDirLayout baseCtx)))
             (elaboratedPlanToExecute buildCtx)
             (elaboratedShared buildCtx)
             buildStatus
@@ -275,19 +281,24 @@ pathAdditions ProjectBaseContext{..} ProjectBuildContext{..} =
         $ projectConfig
     paths =
       S.toList $
-        binDirectories distDirLayout elaboratedShared elaboratedPlanToExecute
+        binDirectories
+          distDirLayout
+          (buildBackendStore (projectBuildBackend (projectConfigShared projectConfig)) (cabalStoreDirLayout cabalDirLayout))
+          elaboratedShared
+          elaboratedPlanToExecute
 
 -- | Get paths to all dependency executables to be included in PATH.
 binDirectories
   :: DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedSharedConfig
   -> ElaboratedInstallPlan
   -> Set FilePath
-binDirectories layout config = fromElaboratedInstallPlan
+binDirectories layout storeDirLayout config = fromElaboratedInstallPlan
   where
     fromElaboratedInstallPlan = fromGraph . toGraph
     fromGraph = foldMap fromPlan
-    fromSrcPkg = S.fromList . Planning.binDirectories layout config
+    fromSrcPkg = S.fromList . Planning.binDirectories layout storeDirLayout config
 
     fromPlan (PreExisting _) = mempty
     fromPlan (Configured pkg) = fromSrcPkg pkg

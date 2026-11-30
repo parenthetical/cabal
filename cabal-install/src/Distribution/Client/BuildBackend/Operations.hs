@@ -30,11 +30,12 @@ import Distribution.Client.ProjectBuilding.BuildBackend
   )
 import Distribution.Client.ProjectBuilding.Types (BuildOutcomes, BuildStatus (..), BuildStatusMap)
 import Distribution.Client.ProjectConfig.Types (BuildTimeSettings (..), ProjectConfig)
-import Distribution.Client.ProjectPlanning (binDirectoryFor)
+import Distribution.Client.ProjectPlanning (binDirectoryFor, projectInstallDirTemplates)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
 import Distribution.Package (UnitId)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.BuildPaths (exeExtension, stubName)
+import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.Utils (dieWithException)
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
@@ -59,6 +60,8 @@ projectBuildBackendResultWithoutBuilding (ProgramBuildBackend _) distDirLayout =
 data BuildBackendOperations = BuildBackendOperations
   { buildBackendStatus
       :: DistDirLayout
+      -> StoreDirLayout
+      -> InstallDirs.InstallDirTemplates
       -> ElaboratedSharedConfig
       -> ElaboratedInstallPlan
       -> IO BuildStatusMap
@@ -91,6 +94,7 @@ data BuildBackendOperations = BuildBackendOperations
       :: Verbosity
       -> BuildBackendResult
       -> DistDirLayout
+      -> StoreDirLayout
       -> ElaboratedSharedConfig
       -> ElaboratedConfiguredPackage
       -> UnqualComponentName
@@ -114,9 +118,9 @@ hostBuildBackend =
         (,HostBuildBackendResult)
           <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings
     , buildBackendEnvironment = \_ _ _ _ _ _ _ -> return noBuildBackendEnvironment
-    , buildBackendExecutable = \_ _ distDirLayout shared elab component ->
+    , buildBackendExecutable = \_ _ distDirLayout storeDirLayout shared elab component ->
         let executable = unUnqualComponentName component
-         in return (binDirectoryFor distDirLayout shared elab executable </> executable)
+         in return (binDirectoryFor distDirLayout (Just storeDirLayout) shared elab executable </> executable)
     , buildBackendExecutablePathsNeedBuild = False
     }
 
@@ -137,8 +141,9 @@ programBuildBackend backend = operations
   where
     operations =
       BuildBackendOperations
-        { buildBackendStatus = \_ _ plan -> return (Map.fromList (map planUnitStatus (InstallPlan.toList plan)))
-        , buildBackendBuild = \verbosity _ distDirLayout _ plan shared _ buildSettings -> do
+        { buildBackendStatus = \_ _ _ _ plan -> return (Map.fromList (map planUnitStatus (InstallPlan.toList plan)))
+        , buildBackendBuild = \verbosity projectConfig distDirLayout _ plan shared _ buildSettings -> do
+            installDirTemplates <- projectInstallDirTemplates projectConfig
             let result = ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout)
             if buildSettingOnlyDownload buildSettings
               then return (Map.empty, result)
@@ -148,23 +153,26 @@ programBuildBackend backend = operations
                   runBuildBackendTargets
                     verbosity
                     distDirLayout
+                    installDirTemplates
                     plan
                     shared
                     buildSettings
                     (buildBackendEnvironment operations verbosity result distDirLayout plan shared)
-                    (buildBackendExecutable operations verbosity result distDirLayout shared)
+                    (programExecutable verbosity result shared)
                 return (outcomes, result)
         , buildBackendEnvironment = \verbosity result distDirLayout plan shared purpose unitId ->
             readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) plan shared purpose unitId
-        , buildBackendExecutable = \verbosity result _ shared elab component -> do
-            let executable =
-                  programResultLink result </> prettyShow (elabUnitId elab) </> "bin"
-                    </> buildBackendExecutableName elab component <.> exeExtension (pkgConfigPlatform shared)
-            exists <- doesFileExist executable
-            unless exists $ dieWithException verbosity $ BuildBackendMissingExecutable backend executable
-            canonicalizePath executable
+        , buildBackendExecutable = \verbosity result _ _ shared elab component ->
+            programExecutable verbosity result shared elab component
         , buildBackendExecutablePathsNeedBuild = True
         }
+    programExecutable verbosity result shared elab component = do
+      let executable =
+            programResultLink result </> prettyShow (elabUnitId elab) </> "bin"
+              </> buildBackendExecutableName elab component <.> exeExtension (pkgConfigPlatform shared)
+      exists <- doesFileExist executable
+      unless exists $ dieWithException verbosity $ BuildBackendMissingExecutable backend executable
+      canonicalizePath executable
     planUnitStatus planUnit =
       ( Graph.nodeKey planUnit
       , case planUnit of

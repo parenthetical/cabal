@@ -68,6 +68,7 @@ import Distribution.Client.Types hiding
 
 import Distribution.Package
 import Distribution.Simple.Compiler
+import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.Program
 import qualified Distribution.Simple.Register as Cabal
 
@@ -172,10 +173,12 @@ import Distribution.Client.ProjectBuilding.UnpackedPackage (BuildBackendReplRunt
 -- 'InstallPlan.Installed' state when we find that they're already up to date.
 rebuildTargetsDryRun
   :: DistDirLayout
+  -> StoreDirLayout
+  -> InstallDirs.InstallDirTemplates
   -> ElaboratedSharedConfig
   -> ElaboratedInstallPlan
   -> IO BuildStatusMap
-rebuildTargetsDryRun distDirLayout@DistDirLayout{..} shared =
+rebuildTargetsDryRun distDirLayout@DistDirLayout{..} storeDirLayout installDirTemplates shared =
   -- Do the various checks to work out the 'BuildStatus' of each package
   foldMInstallPlanDepOrder dryRunPkg
   where
@@ -238,6 +241,8 @@ rebuildTargetsDryRun distDirLayout@DistDirLayout{..} shared =
         checkPackageFileMonitorChanged
           packageFileMonitor
           shared
+          (elabPackageDBStack distDirLayout (Just storeDirLayout) shared pkg)
+          (elabInstallDirs (Just installDirTemplates) (Just storeDirLayout) shared pkg)
           pkg
           srcdir
           depsBuildStatus
@@ -340,7 +345,7 @@ rebuildTargets
   -> IO BuildOutcomes
 rebuildTargets
   verbosity
-  ProjectConfig
+  projectConfig@ProjectConfig
     { projectConfigBuildOnly = config
     }
   distDirLayout@DistDirLayout{..}
@@ -357,6 +362,7 @@ rebuildTargets
     }
     | fromFlagOrDefault False (projectConfigOfflineMode config) && not (null packagesToDownload) = return offlineError
     | otherwise = do
+        installDirTemplates <- projectInstallDirTemplates projectConfig
         registerLock <- newLock -- serialise registration
         cacheLock <- newLock -- serialise access to setup exe cache
         -- TODO: [code cleanup] eliminate setup exe cache
@@ -410,6 +416,7 @@ rebuildTargets
                       verbosity
                       distDirLayout
                       storeDirLayout
+                      installDirTemplates
                       (jobControlSemaphore jobControl)
                       buildSettings
                       downloadMap
@@ -435,7 +442,7 @@ rebuildTargets
         (Set.toList . Set.fromList)
           [ pkgdb
           | InstallPlan.Configured elab <- InstallPlan.toList installPlan
-          , pkgdb <- elabPackageDBStack sharedPackageConfig elab
+          , pkgdb <- elabPackageDBStack distDirLayout (Just storeDirLayout) sharedPackageConfig elab
           ]
 
       offlineError :: BuildOutcomes
@@ -481,13 +488,14 @@ rebuildTargets
 runBuildBackendTargets
   :: Verbosity
   -> DistDirLayout
+  -> InstallDirs.InstallDirTemplates
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> BuildTimeSettings
   -> (BuildBackendPurpose -> UnitId -> IO BuildBackendEnvironment)
   -> (ElaboratedConfiguredPackage -> UnqualComponentName -> IO FilePath)
   -> IO BuildOutcomes
-runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnvironment unitExecutable = do
+runBuildBackendTargets verbosity distDirLayout installDirTemplates plan shared buildSettings unitEnvironment unitExecutable = do
   when (any hasHaddockTargets unitsWithHostTargets) $
     removePathForcibly (distDirectory distDirLayout </> "build-backend" </> "haddock")
   hostOutcomes <- for unitsWithHostTargets $ \elab ->
@@ -531,7 +539,7 @@ runBuildBackendTargets verbosity distDirLayout plan shared buildSettings unitEnv
             else return Nothing
         let distdir = distBuildDirectory distDirLayout (elabDistDirParams shared elab)
             builddir = makeSymbolicPath (makeRelative (normalise srcdir) distdir)
-        runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan (ReadyPackage elab) backendTestRuntime backendReplRuntime environment (makeSymbolicPath srcdir) builddir
+        runBuildBackendUnitTargets verbosity distDirLayout installDirTemplates buildSettings shared plan (ReadyPackage elab) backendTestRuntime backendReplRuntime environment (makeSymbolicPath srcdir) builddir
   let builtOutcomes =
         Map.fromList
           [ (elabUnitId elab, Right backendBuiltResult)
@@ -690,6 +698,7 @@ rebuildTarget
   :: Verbosity
   -> DistDirLayout
   -> StoreDirLayout
+  -> InstallDirs.InstallDirTemplates
   -> Maybe SemaphoreIdentifier
   -> BuildTimeSettings
   -> AsyncFetchMap
@@ -707,6 +716,7 @@ rebuildTarget
   verbosity
   distDirLayout@DistDirLayout{distBuildDirectory}
   storeDirLayout
+  installDirTemplates
   semaphoreName
   buildSettings
   downloadMap
@@ -801,6 +811,7 @@ rebuildTarget
           verbosity
           distDirLayout
           storeDirLayout
+          installDirTemplates
           semaphoreName
           buildSettings
           registerLock
@@ -818,6 +829,8 @@ rebuildTarget
         buildInplaceUnpackedPackage
           verbosity
           distDirLayout
+          storeDirLayout
+          installDirTemplates
           semaphoreName
           buildSettings
           registerLock

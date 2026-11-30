@@ -26,7 +26,7 @@ import Distribution.Client.CmdErrorMessages
   , targetSelectorFilter
   , targetSelectorPluralPkgs
   )
-import Distribution.Client.DistDirLayout (DistDirLayout (..))
+import Distribution.Client.DistDirLayout (CabalDirLayout (..), DistDirLayout (..), StoreDirLayout)
 import Distribution.Client.NixStyleOptions
   ( NixStyleFlags (..)
   , cfgVerbosity
@@ -153,7 +153,7 @@ listbinAction flags args globalFlags = do
         Just (IP.Configured elab) -> return elab
         Just (IP.Installed elab) -> return elab
         _ -> dieWithException verbosity NoOrMultipleTargetsGiven
-      executable <- buildBackendExecutable backend verbosity buildResult (Orchestration.distDirLayout baseCtx) (elaboratedShared buildCtx) elab selectedComponent
+      executable <- buildBackendExecutable backend verbosity buildResult (Orchestration.distDirLayout baseCtx) (cabalStoreDirLayout (cabalDirLayout baseCtx)) (elaboratedShared buildCtx) elab selectedComponent
       putStr $ withOutputMarker (verbosityFlags verbosity) $ executable ++ "\n"
       exitSuccess
 
@@ -163,7 +163,7 @@ listbinAction flags args globalFlags = do
         return $
           IP.foldPlanPackage
             (const []) -- IPI don't have executables
-            (elaboratedPackage (Orchestration.distDirLayout baseCtx) (elaboratedShared buildCtx) selectedComponent)
+            (elaboratedPackage (Orchestration.distDirLayout baseCtx) (cabalStoreDirLayout (cabalDirLayout baseCtx)) (elaboratedShared buildCtx) selectedComponent)
             gpp
 
     case binfiles of
@@ -188,11 +188,12 @@ listbinAction flags args globalFlags = do
     -- this is copied from
     elaboratedPackage
       :: DistDirLayout
+      -> StoreDirLayout
       -> ElaboratedSharedConfig
       -> UnqualComponentName
       -> ElaboratedConfiguredPackage
       -> [FilePath]
-    elaboratedPackage distDirLayout elaboratedSharedConfig selectedComponent elab = case elabPkgOrComp elab of
+    elaboratedPackage distDirLayout storeDirLayout elaboratedSharedConfig selectedComponent elab = case elabPkgOrComp elab of
       ElabPackage pkg ->
         [ bin
         | (c, _) <-
@@ -226,12 +227,12 @@ listbinAction flags args globalFlags = do
           | isInplaceBuildStyle (elabBuildStyle elab) =
               dist_dir </> "build" </> prettyShow s </> prettyShow s <.> exeExtension plat
           | otherwise =
-              InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> prettyShow s <.> exeExtension plat
+              InstallDirs.bindir (elabInstallDirsInStore storeDirLayout elaboratedSharedConfig elab) </> prettyShow s <.> exeExtension plat
 
         flib_file' s =
           if isInplaceBuildStyle (elabBuildStyle elab)
             then dist_dir </> "build" </> prettyShow s </> ("lib" ++ prettyShow s) <.> dllExtension plat
-            else InstallDirs.bindir (elabInstallDirsInStore elaboratedSharedConfig elab) </> ("lib" ++ prettyShow s) <.> dllExtension plat
+            else InstallDirs.bindir (elabInstallDirsInStore storeDirLayout elaboratedSharedConfig elab) </> ("lib" ++ prettyShow s) <.> dllExtension plat
 
         moved_bin_file s = fromMaybe (bin_file' s) (movedExePath selectedComponent distDirLayout elaboratedSharedConfig elab)
 

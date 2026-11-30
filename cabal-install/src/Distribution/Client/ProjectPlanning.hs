@@ -72,6 +72,7 @@ module Distribution.Client.ProjectPlanning
   , pkgHasEphemeralBuildTargets
   , elabBuildTargetWholeComponents
   , configureCompiler
+  , projectInstallDirTemplates
 
     -- * Setup.hs CLI flags for building
   , setupHsScriptOptions
@@ -612,12 +613,12 @@ rebuildInstallPlan
               , progsearchpath
               )
               $ do
-                compilerEtc <- phaseConfigureCompiler projectConfig
-                _ <- phaseConfigurePrograms projectConfig compilerEtc
-                (solverPlan, pkgConfigDB, totalIndexState, activeRepos) <-
+                toolchain <- phaseAcquireToolchain projectConfig
+                _ <- phaseConfigurePrograms projectConfig toolchain
+                (solverPlan, totalIndexState, activeRepos) <-
                   phaseRunSolver
                     projectConfig
-                    compilerEtc
+                    toolchain
                     localPackages
                     (fromMaybe mempty mbInstalledPackages)
                 ( elaboratedPlan
@@ -625,8 +626,7 @@ rebuildInstallPlan
                   ) <-
                   phaseElaboratePlan
                     projectConfig
-                    compilerEtc
-                    pkgConfigDB
+                    toolchain
                     solverPlan
                     localPackages
 
@@ -648,15 +648,31 @@ rebuildInstallPlan
       newFileMonitorInCacheDir :: Eq a => FilePath -> FileMonitor a b
       newFileMonitorInCacheDir = newFileMonitor . distProjectCacheFile
 
-      -- Configure the compiler we're using.
-      --
-      -- This is moderately expensive and doesn't change that often so we cache
-      -- it independently.
-      --
-      phaseConfigureCompiler
+      -- Acquire the compiler, the programs, the global packages and the
+      -- pkg-config modules that planning uses. The solver and elaboration use
+      -- this one value, built fresh for this run rather than read back from
+      -- the solver cache.
+      phaseAcquireToolchain
         :: ProjectConfig
-        -> Rebuild (Compiler, Platform, ProgramDb)
-      phaseConfigureCompiler = configureCompiler verbosity distDirLayout
+        -> Rebuild BuildBackendToolchain
+      phaseAcquireToolchain projectConfig@ProjectConfig{projectConfigShared} =
+        buildBackendToolchain
+          (projectBuildBackend projectConfigShared)
+          verbosity
+          distDirLayout
+          projectConfig
+          (configureCompiler verbosity distDirLayout projectConfig)
+          ( \(compiler, platform, progdb) ->
+              getInstalledPackages
+                verbosity
+                compiler
+                progdb
+                platform
+                ( Cabal.interpretPackageDbFlags
+                    False
+                    (projectConfigPackageDBs projectConfigShared)
+                )
+          )
 
       -- Configuring other programs.
       --
@@ -672,9 +688,9 @@ rebuildInstallPlan
       --
       phaseConfigurePrograms
         :: ProjectConfig
-        -> (Compiler, Platform, ProgramDb)
+        -> BuildBackendToolchain
         -> Rebuild ()
-      phaseConfigurePrograms projectConfig (_, _, compilerProgDb) = do
+      phaseConfigurePrograms projectConfig BuildBackendToolchain{toolchainProgramDb = compilerProgDb} = do
         -- Users are allowed to specify program locations independently for
         -- each package (e.g. to use a particular version of a pre-processor
         -- for some packages). However they cannot do this for the compiler
@@ -695,16 +711,16 @@ rebuildInstallPlan
       --
       phaseRunSolver
         :: ProjectConfig
-        -> (Compiler, Platform, ProgramDb)
+        -> BuildBackendToolchain
         -> [PackageSpecifier UnresolvedSourcePackage]
         -> InstalledPackageIndex
-        -> Rebuild (SolverInstallPlan, Maybe PkgConfigDb, IndexUtils.TotalIndexState, IndexUtils.ActiveRepos)
+        -> Rebuild (SolverInstallPlan, IndexUtils.TotalIndexState, IndexUtils.ActiveRepos)
       phaseRunSolver
         projectConfig@ProjectConfig
           { projectConfigShared
           , projectConfigBuildOnly
           }
-        (compiler, platform, progdb)
+        toolchain
         localPackages
         installedPackages =
           rerunIfChanged
@@ -713,19 +729,18 @@ rebuildInstallPlan
             ( solverSettings
             , localPackages
             , localPackagesEnabledStanzas projectConfig localPackages
-            , compiler
-            , platform
-            , programDbSignature progdb
+            , toolchainCompiler toolchain
+            , toolchainPlatform toolchain
+            , ( programDbSignature (toolchainProgramDb toolchain)
+              , ( hashValue (Binary.encode (toolchainGlobalPackages toolchain))
+                , hashValue (Binary.encode (toolchainPkgConfigDb toolchain))
+                )
+              , ( projectBuildBackend projectConfigShared
+                , projectConfigBuildBackendCompilerDescription projectConfigShared
+                )
+              )
             )
             $ do
-              toolchain <-
-                buildBackendToolchain
-                  (projectBuildBackend projectConfigShared)
-                  verbosity
-                  distDirLayout
-                  projectConfig
-                  (compiler, platform, progdb)
-                  (getInstalledPackages verbosity compiler progdb platform corePackageDbs)
               (sourcePkgDb, tis, ar) <-
                 getSourcePackages
                   verbosity
@@ -744,23 +759,17 @@ rebuildInstallPlan
                   foldProgress logMsg (pure . Left) (pure . Right) $
                     solveProjectPlan
                       verbosity
-                      (toolchainCompiler toolchain)
-                      (toolchainPlatform toolchain)
-                      (installedPackages <> toolchainGlobalPackages toolchain)
+                      toolchain
+                      installedPackages
                       sourcePkgDb
-                      (toolchainPkgConfigDb toolchain)
                       projectConfig
                       localPackages
                 case planOrError of
                   Left msg -> do
                     reportPlanningFailure projectConfig (toolchainCompiler toolchain) (toolchainPlatform toolchain) localPackages
                     dieWithException verbosity $ PhaseRunSolverErr msg
-                  Right plan -> return (plan, toolchainPkgConfigDb toolchain, tis, ar)
+                  Right plan -> return (plan, tis, ar)
           where
-            corePackageDbs :: PackageDBStackCWD
-            corePackageDbs =
-              Cabal.interpretPackageDbFlags False (projectConfigPackageDBs projectConfigShared)
-
             withRepoCtx :: (RepoContext -> IO a) -> IO a
             withRepoCtx =
               projectConfigWithSolverRepoContext
@@ -777,8 +786,7 @@ rebuildInstallPlan
       phaseElaboratePlan
         :: HasCallStack
         => ProjectConfig
-        -> (Compiler, Platform, ProgramDb)
-        -> Maybe PkgConfigDb
+        -> BuildBackendToolchain
         -> SolverInstallPlan
         -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
         -> Rebuild
@@ -790,8 +798,7 @@ rebuildInstallPlan
           { projectConfigShared
           , projectConfigBuildOnly
           }
-        (compiler, platform, compilerProgDb)
-        pkgConfigDB
+        toolchain
         solverPlan
         localPackages = do
           liftIO $ debug verbosity "Elaborating the install plan..."
@@ -803,21 +810,19 @@ rebuildInstallPlan
               (packageLocationsSignature solverPlan)
               $ getPackageSourceHashes verbosity withRepoCtx solverPlan
 
-          defaultInstallDirs <- liftIO userInstallDirTemplates
           -- Configure the compiler ProgramDb now (once for the entire project),
           -- to avoid repeatedly doing this once per package.
-          configuredCompilerProgDb <- liftIO $ configureAllKnownPrograms verbosity compilerProgDb
+          configuredCompilerProgDb <-
+            liftIO $ configureAllKnownPrograms verbosity (toolchainProgramDb toolchain)
+          let configuredToolchain =
+                toolchain{toolchainProgramDb = configuredCompilerProgDb}
           (instantiatedPlan, elaboratedShared) <-
             liftIO . runLogProgress verbosity $
               elaborateProjectPlan
                 verbosity
                 distDirLayout
                 (buildBackendStore (projectBuildBackend projectConfigShared) cabalStoreDirLayout)
-                defaultInstallDirs
-                compiler
-                platform
-                configuredCompilerProgDb
-                pkgConfigDB
+                configuredToolchain
                 sourcePackageHashes
                 projectConfig
                 solverPlan
@@ -845,6 +850,7 @@ rebuildInstallPlan
         debug verbosity "Updating plan.json"
         writePlanExternalRepresentation
           distDirLayout
+          (buildBackendStore (pkgConfigBuildBackend elaboratedShared) cabalStoreDirLayout)
           elaboratedPlan
           elaboratedShared
 
@@ -883,31 +889,27 @@ rebuildInstallPlan
 -- doesn't look at the machine.
 solveProjectPlan
   :: Verbosity
-  -> Compiler
-  -> Platform
+  -> BuildBackendToolchain
   -> InstalledPackageIndex
   -> SourcePackageDb
-  -> Maybe PkgConfigDb
   -> ProjectConfig
   -> [PackageSpecifier UnresolvedSourcePackage]
   -> Progress String String SolverInstallPlan
 solveProjectPlan
   verbosity
-  compiler
-  platform
+  toolchain
   installedPkgIndex
   sourcePkgDb
-  pkgConfigDB
   projectConfig
   localPackages =
     planPackages
       verbosity
-      compiler
-      platform
+      (toolchainCompiler toolchain)
+      (toolchainPlatform toolchain)
       (resolveSolverSettings projectConfig)
-      installedPkgIndex
+      (installedPkgIndex <> toolchainGlobalPackages toolchain)
       sourcePkgDb
-      pkgConfigDB
+      (toolchainPkgConfigDb toolchain)
       localPackages
       (localPackagesEnabledStanzas projectConfig localPackages)
 
@@ -945,13 +947,7 @@ elaborateProjectPlan
   => Verbosity
   -> DistDirLayout
   -> Maybe StoreDirLayout
-  -> InstallDirs.InstallDirTemplates
-  -- ^ The install directories that the project configuration overrides.
-  -> Compiler
-  -> Platform
-  -> ProgramDb
-  -- ^ __Configured__ compiler program database (ghc, ghc-pkg, haddock, ld, etc)
-  -> Maybe PkgConfigDb
+  -> BuildBackendToolchain
   -> Map PackageId PackageSourceHash
   -> ProjectConfig
   -> SolverInstallPlan
@@ -961,11 +957,7 @@ elaborateProjectPlan
   verbosity
   distDirLayout
   storeDirLayout
-  defaultInstallDirs
-  compiler
-  platform
-  configuredCompilerProgDb
-  pkgConfigDB
+  toolchain
   sourcePackageHashes
   ProjectConfig
     { projectConfigShared
@@ -978,24 +970,18 @@ elaborateProjectPlan
     (elaboratedPlan, elaboratedShared) <-
       elaborateInstallPlan
         verbosity
-        platform
-        compiler
-        configuredCompilerProgDb
-        pkgConfigDB
         distDirLayout
         storeDirLayout
+        toolchain
         solverPlan
         localPackages
         sourcePackageHashes
-        installDirs
         projectConfigShared
         projectConfigAllPackages
         projectConfigLocalPackages
         (getMapMappend projectConfigSpecificPackage)
     let instantiatedPlan = instantiateInstallPlan elaboratedPlan
     return (instantiatedPlan, elaboratedShared)
-  where
-    installDirs = fmap Cabal.fromFlag $ fmap Flag defaultInstallDirs <> projectConfigInstallDirs projectConfigShared
 
 -- | If a 'PackageSpecifier' refers to a single package, return Just that
 -- package.
@@ -1619,17 +1605,12 @@ planPackages
 elaborateInstallPlan
   :: HasCallStack
   => Verbosity
-  -> Platform
-  -> Compiler
-  -> ProgramDb
-  -- ^ __Configured__ compiler program database (ghc, ghc-pkg, haddock, ld, etc)
-  -> Maybe PkgConfigDb
   -> DistDirLayout
   -> Maybe StoreDirLayout
+  -> BuildBackendToolchain
   -> SolverInstallPlan
   -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
   -> Map PackageId PackageSourceHash
-  -> InstallDirs.InstallDirTemplates
   -> ProjectConfigShared
   -> PackageConfig
   -> PackageConfig
@@ -1637,16 +1618,17 @@ elaborateInstallPlan
   -> LogProgress (ElaboratedInstallPlan, ElaboratedSharedConfig)
 elaborateInstallPlan
   verbosity
-  platform
-  compiler
-  compilerProgDb
-  pkgConfigDB
-  distDirLayout@DistDirLayout{..}
+  distDirLayout
   storeDirLayout
+  BuildBackendToolchain
+    { toolchainCompiler = compiler
+    , toolchainPlatform = platform
+    , toolchainProgramDb = compilerProgDb
+    , toolchainPkgConfigDb = pkgConfigDB
+    }
   solverPlan
   localPackages
   sourcePackageHashes
-  defaultInstallDirs
   sharedPackageConfig
   allPackagesConfig
   localPackagesConfig
@@ -1668,10 +1650,6 @@ elaborateInstallPlan
                 [ (packageId pkg, ElaboratedPackageSource (srcpkgDescription (solverPkgSource pkg)))
                 | SolverInstallPlan.Configured pkg <- SolverInstallPlan.toList solverPlan
                 ]
-          , pkgConfigStorePackageDB = (\layout -> storePackageDB layout compiler) <$> storeDirLayout
-          , pkgConfigInplacePackageDB = distPackageDB (compilerId compiler)
-          , pkgConfigStoreDirectory = (\layout -> storeDirectory layout compiler) <$> storeDirLayout
-          , pkgConfigInplaceInstallDirs = defaultInstallDirs
           , pkgConfigBuildBackendResultLink = buildBackendResultLink buildBackend distDirLayout
           , pkgConfigBuildBackend = buildBackend
           }
@@ -2045,6 +2023,7 @@ elaborateInstallPlan
               inplace_bin_dir elab =
                 plannedBinDirectoryFor
                   distDirLayout
+                  storeDirLayout
                   elaboratedSharedConfig
                   elab
                   $ maybe "" prettyShow (Cabal.componentNameString cname)
@@ -2085,7 +2064,7 @@ elaborateInstallPlan
                     _ -> [""]
            in
             mapMaybe
-              (plannedBinDirectoryFor distDirLayout elaboratedSharedConfig elab)
+              (plannedBinDirectoryFor distDirLayout storeDirLayout elaboratedSharedConfig elab)
               executables
 
       elaborateSolverToPackage
@@ -2725,15 +2704,16 @@ mkShapeMapping dpkg =
 -- with multiple executables.
 binDirectories
   :: DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> [FilePath]
-binDirectories layout config package = case elabBuildStyle package of
+binDirectories layout storeDirLayout config package = case elabBuildStyle package of
   -- quick sanity check: no sense returning a bin directory if we're not going
   -- to put any executables in it, that will just clog up the PATH
   _ | noExecutables -> []
   _ | Just binDirectory <- buildBackendBinDirectory config package -> [binDirectory]
-  BuildAndInstall -> [installedBinDirectory config package]
+  BuildAndInstall -> [installedBinDirectory (installDirStoreDirLayout storeDirLayout) config package]
   BuildInplaceOnly{} -> map (root </>) $ case elabPkgOrComp package of
     ElabComponent comp -> case compSolverName comp of
       CD.ComponentExe n -> [prettyShow n]
@@ -3886,6 +3866,7 @@ newtype CannotPruneDependencies
 setupHsScriptOptions
   :: ElaboratedReadyPackage
   -> ElaboratedInstallPlan
+  -> PackageDBStackCWD
   -> ElaboratedSharedConfig
   -> DistDirLayout
   -> SymbolicPath CWD (Dir Pkg)
@@ -3897,7 +3878,8 @@ setupHsScriptOptions
 setupHsScriptOptions
   (ReadyPackage elab@ElaboratedConfiguredPackage{..})
   plan
-  sharedConfig@ElaboratedSharedConfig{..}
+  packageDBs
+  ElaboratedSharedConfig{..}
   distdir
   srcdir
   builddir
@@ -3913,7 +3895,7 @@ setupHsScriptOptions
             else Just cliVersion
       , useCompiler = Just pkgConfigCompiler
       , usePlatform = Just pkgConfigPlatform
-      , usePackageDB = elabPackageDBStack sharedConfig elab
+      , usePackageDB = packageDBs
       , usePackageIndex = Nothing
       , useSetupDependencies =
           ExplicitSetupDeps
@@ -3967,6 +3949,16 @@ userInstallDirTemplates =
     True -- user install
     False -- unused
 
+-- | The install directory templates that a project's configuration gives,
+-- which a package built in place uses.
+projectInstallDirTemplates :: ProjectConfig -> IO InstallDirs.InstallDirTemplates
+projectInstallDirTemplates projectConfig = do
+  defaults <- userInstallDirTemplates
+  return $
+    fmap fromFlag $
+      fmap Flag defaults
+        <> projectConfigInstallDirs (projectConfigShared projectConfig)
+
 storePackageInstallDirs
   :: StoreDirLayout
   -> Compiler
@@ -3980,8 +3972,8 @@ storePackageInstallDirs'
   -> Compiler
   -> UnitId
   -> InstallDirs.InstallDirs FilePath
-storePackageInstallDirs' StoreDirLayout{storeDirectory} compiler unitid =
-  storeInstallDirs unitid (storeDirectory compiler)
+storePackageInstallDirs' storeDirLayout compiler unitid =
+  storeInstallDirs storeDirLayout compiler unitid
 
 -- TODO: [code cleanup] perhaps reorder this code
 -- based on the ElaboratedInstallPlan + ElaboratedSharedConfig,
@@ -3993,6 +3985,8 @@ setupHsConfigureFlags
   -- is relative to the route of the package about to be compiled. The simplest way
   -- to do this is to convert the potentially relative path into an absolute path.
   -> ElaboratedInstallPlan
+  -> PackageDBStackCWD
+  -> Maybe (InstallDirs.InstallDirs FilePath)
   -> ElaboratedReadyPackage
   -> ElaboratedSharedConfig
   -> Cabal.CommonSetupFlags
@@ -4000,12 +3994,14 @@ setupHsConfigureFlags
 setupHsConfigureFlags
   mkSymbolicPath
   plan
+  packageDBs
+  installDirs
   (ReadyPackage elab@ElaboratedConfiguredPackage{..})
   sharedConfig@ElaboratedSharedConfig{..}
   configCommonFlags = do
     -- explicitly clear, then our package db stack
     -- TODO: [required eventually] have to do this differently for older Cabal versions
-    configPackageDBs <- (traverse . traverse . traverse) mkSymbolicPath (Nothing : map Just (elabPackageDBStack sharedConfig elab))
+    configPackageDBs <- (traverse . traverse . traverse) mkSymbolicPath (Nothing : map Just packageDBs)
     return $
       sanityCheckElaboratedConfiguredPackage
         sharedConfig
@@ -4070,7 +4066,7 @@ setupHsConfigureFlags
         maybe
           mempty
           (fmap (toFlag . InstallDirs.toPathTemplate))
-          (elabInstallDirs sharedConfig elab)
+          installDirs
 
       -- we only use configDependencies, unless we're talking to an old Cabal
       -- in which case we use configConstraints
@@ -4529,30 +4525,37 @@ improveInstallPlanWithInstalledPackages installedPkgIdSet =
 -- HACK.
 binDirectoryFor
   :: DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> FilePath
   -> FilePath
-binDirectoryFor layout config package exe = case elabBuildStyle package of
+binDirectoryFor layout storeDirLayout config package exe = case elabBuildStyle package of
   _ | Just binDirectory <- buildBackendBinDirectory config package -> binDirectory
-  BuildAndInstall -> installedBinDirectory config package
+  BuildAndInstall -> installedBinDirectory (installDirStoreDirLayout storeDirLayout) config package
   BuildInplaceOnly{} -> inplaceBinRoot layout config package </> exe
 
 -- | Like 'binDirectoryFor', but 'Nothing' for a package that is installed
 -- to a store when the plan is made without one.
 plannedBinDirectoryFor
   :: DistDirLayout
+  -> Maybe StoreDirLayout
   -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> FilePath
   -> Maybe FilePath
-plannedBinDirectoryFor layout config package exe = case elabBuildStyle package of
-  BuildAndInstall -> InstallDirs.bindir <$> elabInstallDirs config package
-  BuildInplaceOnly{} -> Just (binDirectoryFor layout config package exe)
+plannedBinDirectoryFor layout storeDirLayout config package exe = case elabBuildStyle package of
+  BuildAndInstall -> InstallDirs.bindir <$> elabInstallDirs Nothing storeDirLayout config package
+  BuildInplaceOnly{} -> Just (binDirectoryFor layout storeDirLayout config package exe)
 
 -- package has been built and installed.
-installedBinDirectory :: ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> FilePath
-installedBinDirectory config = InstallDirs.bindir . elabInstallDirsInStore config
+installedBinDirectory :: StoreDirLayout -> ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> FilePath
+installedBinDirectory storeDirLayout config =
+  InstallDirs.bindir . elabInstallDirsInStore storeDirLayout config
+
+installDirStoreDirLayout :: Maybe StoreDirLayout -> StoreDirLayout
+installDirStoreDirLayout =
+  fromMaybe (error "binDirectoryFor: the plan was not made for a store")
 
 -- | The path to the @build@ directory for an inplace build.
 inplaceBinRoot

@@ -117,6 +117,7 @@ import Prelude ()
 import Distribution.Client.ProjectBuilding
 import Distribution.Client.BuildBackend
   ( buildBackendCompilerDescription
+  , buildBackendStore
   , getBuildBackend
   , projectBuildBackend
   )
@@ -205,6 +206,7 @@ import Distribution.Simple.Flag
   ( flagToMaybe
   , fromFlagOrDefault
   )
+import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.LocalBuildInfo
   ( ComponentName (..)
   , pkgComponents
@@ -454,10 +456,13 @@ runProjectPreBuildPhase
     -- Check which packages need rebuilding.
     -- This also gives us more accurate reasons for the --dry-run output.
     --
+    installDirTemplates <- projectInstallDirTemplates projectConfig
     pkgsBuildStatus <-
       buildBackendStatus
         (buildBackendOperations (projectBuildBackend (projectConfigShared projectConfig)))
         distDirLayout
+        (cabalStoreDirLayout cabalDirLayout)
+        installDirTemplates
         elaboratedShared
         elaboratedPlan'
 
@@ -577,6 +582,8 @@ runProjectPostBuildPhase
       void $
         writePlanGhcEnvironment
           (distProjectRootDirectory distDirLayout)
+          distDirLayout
+          (buildBackendStore (projectBuildBackend (projectConfigShared projectConfig)) (cabalStoreDirLayout cabalDirLayout))
           elaboratedPlanOriginal
           elaboratedShared
           postBuildStatus
@@ -1128,8 +1135,9 @@ printPlan
   verbosity
   ProjectBaseContext
     { buildSettings = BuildTimeSettings{buildSettingDryRun, buildSettingKeepTempFiles}
-    , projectConfig =
-      ProjectConfig
+    , cabalDirLayout
+    , distDirLayout
+    , projectConfig = projectConfig@ProjectConfig
         { projectConfigAllPackages =
           PackageConfig{packageConfigOptimization = globalOptimization}
         , projectConfigLocalPackages =
@@ -1142,20 +1150,28 @@ printPlan
     , elaboratedShared
     , pkgsBuildStatus
     }
-    | null pkgs && currentCommand == BuildCommand =
-        notice verbosity "Up to date"
-    | not (null pkgs) =
-        noticeNoWrap verbosity $
-          unlines $
-            ( showBuildProfile
-                ++ "In order, the following "
-                ++ wouldWill
-                ++ " be built"
-                ++ ifNormal " (use -v for more details)"
-                ++ ":"
-            )
-              : map showPkgAndReason pkgs
-    | otherwise = return ()
+  = do
+    installDirTemplates <- projectInstallDirTemplates projectConfig
+    let storeDirLayout =
+          buildBackendStore
+            (projectBuildBackend (projectConfigShared projectConfig))
+            (cabalStoreDirLayout cabalDirLayout)
+    if null pkgs && currentCommand == BuildCommand
+      then notice verbosity "Up to date"
+      else
+        if not (null pkgs)
+          then
+            noticeNoWrap verbosity $
+              unlines $
+                ( showBuildProfile
+                    ++ "In order, the following "
+                    ++ wouldWill
+                    ++ " be built"
+                    ++ ifNormal " (use -v for more details)"
+                    ++ ":"
+                )
+                  : map (showPkgAndReason installDirTemplates storeDirLayout) pkgs
+          else return ()
     where
       pkgs = InstallPlan.executionOrder elaboratedPlan
 
@@ -1171,8 +1187,8 @@ printPlan
         | buildSettingDryRun = "would"
         | otherwise = "will"
 
-      showPkgAndReason :: ElaboratedReadyPackage -> String
-      showPkgAndReason (ReadyPackage elab) =
+      showPkgAndReason :: InstallDirs.InstallDirTemplates -> Maybe StoreDirLayout -> ElaboratedReadyPackage -> String
+      showPkgAndReason installDirTemplates storeDirLayout (ReadyPackage elab) =
         unwords $
           filter
             (not . null)
@@ -1188,7 +1204,7 @@ printPlan
                 ElabComponent comp ->
                   "(" ++ showComp elab comp ++ ")"
             , showFlagAssignment (nonDefaultFlags elab)
-            , showConfigureFlags elab
+            , showConfigureFlags installDirTemplates storeDirLayout elab
             , let buildStatus = pkgsBuildStatus Map.! installedUnitId elab
                in "(" ++ showBuildStatus buildStatus ++ ")"
             ]
@@ -1223,8 +1239,8 @@ printPlan
                 ]
               ++ ")"
 
-      showConfigureFlags :: ElaboratedConfiguredPackage -> String
-      showConfigureFlags elab =
+      showConfigureFlags :: InstallDirs.InstallDirTemplates -> Maybe StoreDirLayout -> ElaboratedConfiguredPackage -> String
+      showConfigureFlags installDirTemplates storeDirLayout elab =
         let commonFlags =
               setupHsCommonFlags
                 verbosity
@@ -1232,11 +1248,15 @@ printPlan
                 (makeSymbolicPath "$builddir")
                 (setupHsConfigureArgs elab)
                 buildSettingKeepTempFiles
+            packageDBs = elabPackageDBStack distDirLayout storeDirLayout elaboratedShared elab
+            installDirs = elabInstallDirs (Just installDirTemplates) storeDirLayout elaboratedShared elab
             fullConfigureFlags =
               runIdentity
                 ( setupHsConfigureFlags
                     (\_ -> return (error "unused"))
                     elaboratedPlan
+                    packageDBs
+                    installDirs
                     (ReadyPackage elab)
                     elaboratedShared
                     commonFlags

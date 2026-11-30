@@ -97,15 +97,17 @@ newPackageFileMonitor
 -- 'PackageFileMonitor') to detect value changes.
 packageFileMonitorKeyValues
   :: ElaboratedSharedConfig
+  -> PackageDBStackCWD
+  -> Maybe (InstallDirs.InstallDirs FilePath)
   -> ElaboratedConfiguredPackage
   -> (PackageFileMonitorConfigKey, Set ComponentName)
-packageFileMonitorKeyValues shared elab =
+packageFileMonitorKeyValues shared packageDBs installDirs elab =
   (configKey, buildComponents)
   where
     configKey =
       ( normaliseConfiguredPackage shared elab_config
-      , elabPackageDBStack shared elab_config
-      , elabInstallDirs shared elab_config
+      , packageDBs
+      , installDirs
       )
 
     -- The first part is the value used to guard (re)configuring the package.
@@ -150,6 +152,8 @@ packageFileMonitorKeyValues shared elab =
 checkPackageFileMonitorChanged
   :: PackageFileMonitor
   -> ElaboratedSharedConfig
+  -> PackageDBStackCWD
+  -> Maybe (InstallDirs.InstallDirs FilePath)
   -> ElaboratedConfiguredPackage
   -> FilePath
   -> [BuildStatus]
@@ -157,6 +161,8 @@ checkPackageFileMonitorChanged
 checkPackageFileMonitorChanged
   PackageFileMonitor{..}
   shared
+  packageDBs
+  installDirs
   pkg
   srcdir
   depsBuildStatus = do
@@ -223,7 +229,7 @@ checkPackageFileMonitorChanged
                 where
                   (docsResult, testsResult) = buildResult
     where
-      (pkgconfig, buildComponents) = packageFileMonitorKeyValues shared pkg
+      (pkgconfig, buildComponents) = packageFileMonitorKeyValues shared packageDBs installDirs pkg
       changedToMaybe :: MonitorChanged a b -> Maybe b
       changedToMaybe (MonitorChanged _) = Nothing
       changedToMaybe (MonitorUnchanged x _) = Just x
@@ -231,12 +237,16 @@ checkPackageFileMonitorChanged
 updatePackageConfigFileMonitor
   :: PackageFileMonitor
   -> ElaboratedSharedConfig
+  -> PackageDBStackCWD
+  -> Maybe (InstallDirs.InstallDirs FilePath)
   -> FilePath
   -> ElaboratedConfiguredPackage
   -> IO ()
 updatePackageConfigFileMonitor
   PackageFileMonitor{pkgFileMonitorConfig}
   shared
+  packageDBs
+  installDirs
   srcdir
   pkg =
     updateFileMonitor
@@ -247,11 +257,13 @@ updatePackageConfigFileMonitor
       pkgconfig
       ()
     where
-      (pkgconfig, _buildComponents) = packageFileMonitorKeyValues shared pkg
+      (pkgconfig, _buildComponents) = packageFileMonitorKeyValues shared packageDBs installDirs pkg
 
 updatePackageBuildFileMonitor
   :: PackageFileMonitor
   -> ElaboratedSharedConfig
+  -> PackageDBStackCWD
+  -> Maybe (InstallDirs.InstallDirs FilePath)
   -> FilePath
   -> MonitorTimestamp
   -> ElaboratedConfiguredPackage
@@ -262,6 +274,8 @@ updatePackageBuildFileMonitor
 updatePackageBuildFileMonitor
   PackageFileMonitor{pkgFileMonitorBuild}
   shared
+  packageDBs
+  installDirs
   srcdir
   timestamp
   pkg
@@ -276,7 +290,7 @@ updatePackageBuildFileMonitor
       buildComponents'
       buildResult
     where
-      (_pkgconfig, buildComponents) = packageFileMonitorKeyValues shared pkg
+      (_pkgconfig, buildComponents) = packageFileMonitorKeyValues shared packageDBs installDirs pkg
 
       -- If the only thing that's changed is that we're now building extra
       -- components, then we can avoid later unnecessary rebuilds by saving the

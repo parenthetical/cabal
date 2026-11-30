@@ -232,6 +232,7 @@ data SetupRunnerArgs (spec :: SetupWrapperSpec) where
 data InLibraryArgs (lbi :: Type) (flags :: Type) where
   InLibraryConfigureArgs
     :: ElaboratedSharedConfig
+    -> PackageDBStackCWD
     -> ElaboratedReadyPackage
     -> TVar InstalledPackageIndex
     -> InLibraryArgs lbi ConfigFlags
@@ -280,8 +281,8 @@ inLibraryMethod :: SetupRunnerArgs spec -> Maybe (SetupMethod spec)
 inLibraryMethod NotInLibrary = Nothing
 inLibraryMethod (InLibraryArgs libArgs) =
   LibraryMethod <$> case libArgs of
-    InLibraryConfigureArgs elabSharedConfig elabReadyPkg ipiTVar ->
-      Just (InLibraryConfigureArgs elabSharedConfig elabReadyPkg ipiTVar)
+    InLibraryConfigureArgs elabSharedConfig packageDBs elabReadyPkg ipiTVar ->
+      Just (InLibraryConfigureArgs elabSharedConfig packageDBs elabReadyPkg ipiTVar)
     InLibraryPostConfigureArgs sPhase mbLBI ->
       InLibraryPostConfigureArgs sPhase <$> mbLBI
 
@@ -669,7 +670,7 @@ setupWrapper verbosity options mpkg cmd getCommonFlags getFlags getExtraArgs wra
                SRegisterPhase -> ()
                STestPhase     -> ()
                SBenchPhase    -> ()
-    LibraryMethod (InLibraryConfigureArgs elabSharedConfig elabReadyPkg ipiTVar) -> do
+    LibraryMethod (InLibraryConfigureArgs elabSharedConfig packageDBs elabReadyPkg ipiTVar) -> do
       -- Start from the pre-configured compiler ProgramDb, augmented
       -- with all builtin programs (restored as unconfigured).
       -- This ensures:
@@ -705,6 +706,7 @@ setupWrapper verbosity options mpkg cmd getCommonFlags getFlags getExtraArgs wra
              (setupBuildType setup)
              setupProgDb
              elabSharedConfig
+             packageDBs
              elabReadyPkg
              ipi
              extraArgs

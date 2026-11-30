@@ -35,7 +35,8 @@ import Distribution.Client.CmdErrorMessages
   , targetSelectorRefersToPkgs
   )
 import Distribution.Client.DistDirLayout
-  ( DistDirLayout (..)
+  ( CabalDirLayout (..)
+  , DistDirLayout (..)
   )
 import Distribution.Client.Errors
 import qualified Distribution.Client.InstallPlan as InstallPlan
@@ -52,6 +53,7 @@ import Distribution.Client.ProjectOrchestration
 import Distribution.Client.ProjectPlanning
   ( ElaboratedInstallPlan
   , ElaboratedSharedConfig (..)
+  , projectInstallDirTemplates
   )
 import Distribution.Client.ProjectPlanning.Types
   ( elabOrderExeDependencies
@@ -480,10 +482,13 @@ targetedRepl
                   elaboratedPlan
           includeTransitive = fromFlagOrDefault True (envIncludeTransitive replEnvFlags)
 
+        installDirTemplates <- projectInstallDirTemplates projectConfig
         pkgsBuildStatus <-
           buildBackendStatus
             (buildBackendOperations (projectBuildBackend (projectConfigShared projectConfig)))
             distDirLayout
+            (cabalStoreDirLayout cabalDirLayout)
+            installDirTemplates
             elaboratedShared'
             elaboratedPlan'
 

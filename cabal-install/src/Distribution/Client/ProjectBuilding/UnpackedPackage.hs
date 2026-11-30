@@ -185,6 +185,8 @@ buildAndRegisterUnpackedPackage
   -> Lock
   -- ^ Serialises access to the setup executable cache
   -> ElaboratedSharedConfig
+  -> PackageDBStackCWD
+  -> Maybe (InstallDirs.InstallDirs FilePath)
   -> ElaboratedInstallPlan
   -> ElaboratedReadyPackage
   -> TVar InstalledPackageIndex
@@ -204,7 +206,7 @@ buildAndRegisterUnpackedPackage
   verbosity
   distDirLayout@DistDirLayout{distTempDirectory}
   maybe_semaphore
-  buildTimeSettings@BuildTimeSettings
+  BuildTimeSettings
     { buildSettingKeepTempFiles
     , buildSettingBuildTimings
     }
@@ -214,6 +216,8 @@ buildAndRegisterUnpackedPackage
     { pkgConfigCompiler = compiler
     , pkgConfigCompilerProgs = progdb
     }
+  packageDBs
+  installDirs
   plan
   rpkg@(ReadyPackage pkg)
   ipiTVar
@@ -234,7 +238,7 @@ buildAndRegisterUnpackedPackage
               Cabal.configCommonFlags
               (fmap (withBuildBackendDirectories backendEnvironment) . configureFlags)
               configureArgs
-              (InLibraryArgs $ InLibraryConfigureArgs pkgshared rpkg ipiTVar)
+              (InLibraryArgs $ InLibraryConfigureArgs pkgshared packageDBs rpkg ipiTVar)
 
     -- Build phase
     timedDelegate $
@@ -392,6 +396,8 @@ buildAndRegisterUnpackedPackage
           <$> setupHsConfigureFlags
             (fmap makeSymbolicPath . canonicalizePath)
             plan
+            packageDBs
+            installDirs
             rpkg
             pkgshared
             (commonFlags $ configureArgs v)
@@ -470,6 +476,7 @@ buildAndRegisterUnpackedPackage
         setupHsScriptOptions
           rpkg
           plan
+          packageDBs
           pkgshared
           distDirLayout
           srcdir
@@ -583,6 +590,8 @@ buildAndRegisterUnpackedPackage
 buildInplaceUnpackedPackage
   :: Verbosity
   -> DistDirLayout
+  -> StoreDirLayout
+  -> InstallDirs.InstallDirTemplates
   -> Maybe SemaphoreIdentifier
   -> BuildTimeSettings
   -> Lock
@@ -602,6 +611,8 @@ buildInplaceUnpackedPackage
   distDirLayout@DistDirLayout
     { distPackageCacheDirectory
     }
+  storeDirLayout
+  installDirTemplates
   maybe_semaphore
   buildSettings
   registerLock
@@ -631,6 +642,8 @@ buildInplaceUnpackedPackage
         registerLock
         cacheLock
         pkgshared
+        packageDBs
+        installDirs
         plan
         rpkg
         ipiTVar
@@ -644,7 +657,7 @@ buildInplaceUnpackedPackage
                 whenReconfigure $ do
                   mbLBI <- runConfigure
                   invalidatePackageRegFileMonitor packageFileMonitor
-                  updatePackageConfigFileMonitor packageFileMonitor pkgshared (getSymbolicPath srcdir) pkg
+                  updatePackageConfigFileMonitor packageFileMonitor pkgshared packageDBs installDirs (getSymbolicPath srcdir) pkg
                   return mbLBI
           PBBuildPhase{runBuild} ->
                 whenRebuild $ withFileMonitor runBuild
@@ -667,7 +680,7 @@ buildInplaceUnpackedPackage
                   then do
                     ipkg <-
                       runRegister
-                        (elabPackageDBStack pkgshared pkg)
+                        packageDBs
                         Cabal.defaultRegisterOptions
                     -- Keep the per-project running InstalledPackageIndex up to date.
                     -- See (ProjIPI2) from Note [Per-project InstalledPackageIndex]
@@ -694,6 +707,10 @@ buildInplaceUnpackedPackage
       buildResult = (docsResult, testsResult)
 
       dparams = elabDistDirParams pkgshared pkg
+
+      packageDBs = elabPackageDBStack distDirLayout (Just storeDirLayout) pkgshared pkg
+
+      installDirs = elabInstallDirs (Just installDirTemplates) (Just storeDirLayout) pkgshared pkg
 
       packageFileMonitor = newPackageFileMonitor distDirLayout dparams
 
@@ -732,6 +749,8 @@ buildInplaceUnpackedPackage
         updatePackageBuildFileMonitor
           packageFileMonitor
           pkgshared
+          packageDBs
+          installDirs
           (getSymbolicPath srcdir)
           timestamp
           pkg
@@ -897,6 +916,7 @@ data BuildBackendReplRuntime = BuildBackendReplRuntime
 runBuildBackendUnitTargets
   :: Verbosity
   -> DistDirLayout
+  -> InstallDirs.InstallDirTemplates
   -> BuildTimeSettings
   -> ElaboratedSharedConfig
   -> ElaboratedInstallPlan
@@ -907,13 +927,20 @@ runBuildBackendUnitTargets
   -> SymbolicPath CWD (Dir Pkg)
   -> SymbolicPath Pkg (Dir Dist)
   -> IO BuildResult
-runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpkg@(ReadyPackage pkg) backendTestRuntime backendReplRuntime environment srcdir builddir = do
+runBuildBackendUnitTargets verbosity distDirLayout installDirTemplates buildSettings shared plan rpkg@(ReadyPackage pkg) backendTestRuntime backendReplRuntime environment srcdir builddir = do
   createDirectoryIfMissingVerbose verbosity True $ interpretSymbolicPath (Just srcdir) builddir
   registerLock <- newLock
   cacheLock <- newLock
-  let sharedWithBackendPackageDatabase = case buildBackendPackageDatabase environment of
-        Just database -> shared{pkgConfigInplacePackageDB = SpecificPackageDB database}
-        Nothing -> shared
+  let packageDBs = case buildBackendPackageDatabase environment of
+        Just database ->
+          elabPackageDBStackWithInplaceDB
+            (SpecificPackageDB database)
+            Nothing
+            (pkgConfigCompiler shared)
+            pkg
+        Nothing ->
+          elabPackageDBStack distDirLayout Nothing shared pkg
+      installDirs = elabInstallDirs (Just installDirTemplates) Nothing shared pkg
       backendConfigurationFile =
         (buildBackendReplConfigurationFile <$> backendReplRuntime)
           <|> (buildBackendUnitConfigurationFile <$> backendTestRuntime)
@@ -993,7 +1020,7 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
             updatePathProgDbWith (buildBackendInheritedPath environment) verbosity programs
           fmap Just $ Cabal.replacePackageDatabases
             verbosity
-            (map (fmap makeSymbolicPath) (elabPackageDBStack sharedWithBackendPackageDatabase pkg))
+            (map (fmap makeSymbolicPath) packageDBs)
             relocated{Cabal.withPrograms = programsWithInheritedPath}
   installedPackages <- case runtimeLocalBuildInfo of
     Just _ -> return mempty
@@ -1001,9 +1028,9 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
     Nothing ->
       IndexUtils.getInstalledPackages
         verbosity
-        (pkgConfigCompiler sharedWithBackendPackageDatabase)
-        (elabPackageDBStack sharedWithBackendPackageDatabase pkg)
-        (pkgConfigCompilerProgs sharedWithBackendPackageDatabase)
+        (pkgConfigCompiler shared)
+        packageDBs
+        (pkgConfigCompilerProgs shared)
   ipiTVar <- newTVarIO installedPackages
   deferredBenchmark <-
     buildAndRegisterUnpackedPackage
@@ -1013,7 +1040,9 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
       buildSettings
       registerLock
       cacheLock
-      sharedWithBackendPackageDatabase
+      shared
+      packageDBs
+      installDirs
       plan
       rpkg
       ipiTVar
@@ -1074,6 +1103,7 @@ buildAndInstallUnpackedPackage
   :: Verbosity
   -> DistDirLayout
   -> StoreDirLayout
+  -> InstallDirs.InstallDirTemplates
   -> Maybe SemaphoreIdentifier
   -- ^ Whether to pass a semaphore to build process
   -- this is different to BuildTimeSettings because the
@@ -1096,6 +1126,7 @@ buildAndInstallUnpackedPackage
   storeDirLayout@StoreDirLayout
     { storePackageDBStack
     }
+  installDirTemplates
   maybe_semaphore
   buildSettings@BuildTimeSettings{buildSettingNumJobs, buildSettingLogFile}
   registerLock
@@ -1122,6 +1153,9 @@ buildAndInstallUnpackedPackage
     -- TODO: [required feature] docs and tests
     -- TODO: [required feature] sudo re-exec
 
+    let packageDBs = elabPackageDBStack distDirLayout (Just storeDirLayout) pkgshared pkg
+        installDirs = elabInstallDirs (Just installDirTemplates) (Just storeDirLayout) pkgshared pkg
+
     initLogFile
 
     deferredBenchmark <-
@@ -1133,6 +1167,8 @@ buildAndInstallUnpackedPackage
         registerLock
         cacheLock
         pkgshared
+        packageDBs
+        installDirs
         plan
         rpkg
         ipiTVar
@@ -1167,13 +1203,13 @@ buildAndInstallUnpackedPackage
                           ++ prettyShow uid
                   | otherwise = do
                       assert
-                        ( elabPackageDBStack pkgshared pkg
+                        ( packageDBs
                             == storePackageDBStack compiler (elabPackageDbs pkg)
                         )
                         (return ())
                       ipkg <-
                         runRegister
-                          (elabPackageDBStack pkgshared pkg)
+                          packageDBs
                           Cabal.defaultRegisterOptions
                             { Cabal.registerMultiInstance = True
                             , Cabal.registerSuppressFilesCheck = True
@@ -1188,7 +1224,7 @@ buildAndInstallUnpackedPackage
                 storeDirLayout
                 compiler
                 uid
-                (copyPkgFiles verbosity pkgshared pkg runCopy)
+                (copyPkgFiles verbosity storeDirLayout pkgshared pkg runCopy)
                 registerPkg
 
             -- Keep the per-project running InstalledPackageIndex TVar up to date.
@@ -1276,6 +1312,7 @@ buildAndInstallUnpackedPackage
 -- | The copy part of the installation phase when doing build-and-install
 copyPkgFiles
   :: Verbosity
+  -> StoreDirLayout
   -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> (FilePath -> IO ())
@@ -1284,7 +1321,7 @@ copyPkgFiles
   -> FilePath
   -- ^ The temporary dir file path
   -> IO (FilePath, [FilePath])
-copyPkgFiles verbosity pkgshared pkg runCopy tmpDir = do
+copyPkgFiles verbosity storeDirLayout pkgshared pkg runCopy tmpDir = do
   let tmpDirNormalised = normalise tmpDir
   runCopy tmpDirNormalised
   -- Note that the copy command has put the files into
@@ -1292,7 +1329,7 @@ copyPkgFiles verbosity pkgshared pkg runCopy tmpDir = do
   -- the store knows which dir will be the final store entry.
   let prefix =
         normalise $
-          dropDrive (InstallDirs.prefix (elabInstallDirsInStore pkgshared pkg))
+          dropDrive (InstallDirs.prefix (elabInstallDirsInStore storeDirLayout pkgshared pkg))
       entryDir = tmpDirNormalised </> prefix
 
   -- if there weren't anything to build, it might be that directory is not created
