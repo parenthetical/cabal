@@ -26,6 +26,7 @@ module Distribution.Simple.Program.Find
   , defaultProgramSearchPath
   , findProgramOnSearchPath
   , programSearchPathAsPATHVar
+  , programSearchPathAsPATHVarWith
   , logExtraProgramSearchPath
   , logExtraProgramOverrideEnv
   , getSystemSearchPath
@@ -179,12 +180,17 @@ getExtraPathEnv verbosity env extras = do
 -- inherited @$PATH@ appended, since the programs Cabal runs, such as a
 -- repl wrapper script, need the system's programs.
 programSearchPathAsPATHVar :: ProgramSearchPath -> IO String
-programSearchPathAsPATHVar searchpath = do
+programSearchPathAsPATHVar = programSearchPathAsPATHVarWith Nothing
+
+-- | Interpret a 'ProgramSearchPath' to construct a new @$PATH@ env var,
+-- with the given value in place of the inherited one.
+programSearchPathAsPATHVarWith :: Maybe String -> ProgramSearchPath -> IO String
+programSearchPathAsPATHVarWith inheritedPath searchpath = do
   ess <- traverse getEntries (searchpath ++ [ProgramSearchPathDefault | ProgramSearchPathDefault `notElem` searchpath])
   return (intercalate [searchPathSeparator] (concat ess))
   where
     getEntries (ProgramSearchPathDir dir) = return [dir]
-    getEntries ProgramSearchPathDefault = maybe [] splitSearchPath <$> lookupEnv "PATH"
+    getEntries ProgramSearchPathDefault = maybe [] splitSearchPath <$> maybe (lookupEnv "PATH") (return . Just) inheritedPath
 
 -- | Get the system search path. On Unix systems this is just the @$PATH@ env
 -- var, but on windows it's a bit more complicated.

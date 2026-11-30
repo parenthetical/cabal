@@ -79,7 +79,7 @@ import Distribution.Simple.PreProcess
 import Distribution.Simple.Program
 import Distribution.Simple.Program.Db
 import Distribution.Simple.Program.Find
-  ( programSearchPathAsPATHVar
+  ( programSearchPathAsPATHVarWith
   )
 import Distribution.Simple.Program.Run
   ( getEffectiveEnvironment
@@ -349,6 +349,11 @@ data SetupScriptOptions = SetupScriptOptions
   , useDistPref :: SymbolicPath Pkg (Dir Dist)
   , useLoggingHandle :: Maybe Handle
   , useWorkingDir :: Maybe (SymbolicPath CWD (Dir Pkg))
+  , useInheritedPathEnv :: Maybe FilePath
+  -- ^ The value to use in place of the inherited @$PATH@ when constructing
+  -- the invocation's one. A build backend gives its own value, so that a
+  -- program it configured isn't run against the host's programs. The default,
+  -- 'Nothing', keeps the inherited one.
   , useExtraPathEnv :: [FilePath]
   -- ^ Extra things to add to PATH when invoking the setup script.
   , useExtraEnvOverrides :: [(String, Maybe FilePath)]
@@ -413,6 +418,7 @@ defaultSetupScriptOptions =
     , useDistPref = defaultDistPref
     , useLoggingHandle = Nothing
     , useWorkingDir = Nothing
+    , useInheritedPathEnv = Nothing
     , useExtraPathEnv = []
     , useExtraEnvOverrides = []
     , useWin32CleanHack = False
@@ -706,7 +712,7 @@ setupWrapper verbosity options mpkg cmd getCommonFlags getFlags getExtraArgs wra
           flags
       let progs0 = LBI.withPrograms lbi0
       -- See (2)(b) in Note [Constructing the ProgramDb]
-      progs1 <- updatePathProgDb verbosity progs0
+      progs1 <- updatePathProgDbWith (useInheritedPathEnv options) verbosity progs0
       let
           lbi =
             lbi0
@@ -783,7 +789,7 @@ invoke verbosity path args options = do
   progDb <- prependProgramSearchPath verbosity (useExtraPathEnv options) (useExtraEnvOverrides options) (useProgramDb options)
 
   searchpath <-
-    programSearchPathAsPATHVar $ getProgramSearchPath progDb
+    programSearchPathAsPATHVarWith (useInheritedPathEnv options) $ getProgramSearchPath progDb
 
   env <-
     getEffectiveEnvironment $

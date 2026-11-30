@@ -301,9 +301,12 @@ projectRelativePlan distDirLayout plan shared =
 -- | What a unit needs when cabal configures it itself: directories to
 -- search for programs first, environment variables, the include and lib
 -- directories of its @extra-libraries@, and the package database with
--- its dependencies, used instead of the inplace one.
+-- its dependencies, used instead of the inplace one. 'Nothing' for the
+-- inherited path leaves it in place; 'Just' replaces it, so that the
+-- programs cabal runs see the backend's programs rather than the host's.
 data BuildBackendEnvironment = BuildBackendEnvironment
-  { buildBackendProgramDirectories :: [FilePath]
+  { buildBackendInheritedPath :: Maybe FilePath
+  , buildBackendProgramDirectories :: [FilePath]
   , buildBackendVariables :: [(String, String)]
   , buildBackendExtraIncludeDirectories :: [FilePath]
   , buildBackendExtraLibDirectories :: [FilePath]
@@ -315,14 +318,14 @@ instance Binary BuildBackendEnvironment
 instance Structured BuildBackendEnvironment
 
 instance Semigroup BuildBackendEnvironment where
-  BuildBackendEnvironment programs variables includes libs database <> BuildBackendEnvironment programs' variables' includes' libs' database' =
-    BuildBackendEnvironment (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database')
+  BuildBackendEnvironment inherited programs variables includes libs database <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' =
+    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database')
 
 instance Monoid BuildBackendEnvironment where
   mempty = noBuildBackendEnvironment
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
-noBuildBackendEnvironment = BuildBackendEnvironment [] [] [] [] Nothing
+noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing
 
 -- | The configure flags with the backend's include and lib directories
 -- added, which Cabal also records in a library's registration.

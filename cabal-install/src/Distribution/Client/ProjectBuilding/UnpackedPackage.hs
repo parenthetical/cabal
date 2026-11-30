@@ -486,6 +486,7 @@ buildAndRegisterUnpackedPackage
             (setVerbosityHandles mLogFileHandle verbosity)
             scriptOptions
               { useLoggingHandle = mLogFileHandle
+              , useInheritedPathEnv = buildBackendInheritedPath setupEnvironment
               , useExtraPathEnv =
                   buildBackendProgramDirectories setupEnvironment
                     ++ useExtraPathEnv scriptOptions
@@ -510,11 +511,27 @@ buildAndRegisterUnpackedPackage
         -> (Version -> [String])
         -> SetupRunnerArgs setupSpec
         -> IO (SetupRunnerRes setupSpec)
-      setupInteractive =
+      setupInteractive cmd getCommonFlags flags args wrapperArgs =
         setupWrapper
           verbosity
-          scriptOptions{isInteractive = True}
+          scriptOptions
+            { isInteractive = True
+            , useInheritedPathEnv = buildBackendInheritedPath backendEnvironment
+            , useExtraPathEnv =
+                buildBackendProgramDirectories backendEnvironment
+                  ++ useExtraPathEnv scriptOptions
+            , useExtraEnvOverrides =
+                dataDirsEnvironmentForPlan
+                  distDirLayout
+                  plan
+                  ++ [(name, Just value) | (name, value) <- buildBackendVariables backendEnvironment]
+            }
           (Just (elabPkgDescription pkg))
+          cmd
+          getCommonFlags
+          flags
+          args
+          wrapperArgs
 
       generateInstalledPackageInfo :: Maybe Cabal.LocalBuildInfo -> IO InstalledPackageInfo
       generateInstalledPackageInfo mbLBI =
@@ -1214,4 +1231,3 @@ withTempInstalledPackageInfoFile verbosity tempdir action =
           unlines warns
 
       return ipkg
-

@@ -64,6 +64,7 @@ module Distribution.Simple.Program.Db
   , updateUnconfiguredProgs
   , updateConfiguredProgs
   , updatePathProgDb
+  , updatePathProgDbWith
   ) where
 
 import Control.Monad ((<=<))
@@ -511,29 +512,34 @@ reconfigurePrograms verbosity paths argss progdb = do
 -- GHC is already configured which in theory means we shouldn't touch it any
 -- more.
 updatePathProgDb :: Verbosity -> ProgramDb -> IO ProgramDb
-updatePathProgDb verbosity progdb =
-  updatePathProgs verbosity progs progdb
-  where
-    progs = Map.elems $ configuredProgs progdb
+updatePathProgDb = updatePathProgDbWith Nothing
+
+-- | See 'updatePathProgDb', with the given value in place of the inherited
+-- @$PATH@.
+updatePathProgDbWith :: Maybe String -> Verbosity -> ProgramDb -> IO ProgramDb
+updatePathProgDbWith inheritedPath verbosity progdb =
+  updatePathProgsWith inheritedPath verbosity (Map.elems (configuredProgs progdb)) progdb
 
 -- | See 'updatePathProgDb'
 updatePathProgs :: Verbosity -> [ConfiguredProgram] -> ProgramDb -> IO ProgramDb
-updatePathProgs verbosity progs progdb =
-  foldM (flip (updatePathProg verbosity)) progdb progs
+updatePathProgs = updatePathProgsWith Nothing
 
--- | See 'updatePathProgDb'.
-updatePathProg :: Verbosity -> ConfiguredProgram -> ProgramDb -> IO ProgramDb
-updatePathProg _verbosity prog progdb = do
-  newPath <- programSearchPathAsPATHVar (progSearchPath progdb)
-  let envOverrides = progOverrideEnv progdb
-      progOverrides = programOverrideEnv prog
-      prog' =
-        prog
-          { programOverrideEnv =
-              [("PATH", Just newPath)]
-                ++ filter ((/= "PATH") . fst) (envOverrides ++ progOverrides)
-          }
-  return $ updateProgram prog' progdb
+-- | See 'updatePathProgDbWith'.
+updatePathProgsWith :: Maybe String -> Verbosity -> [ConfiguredProgram] -> ProgramDb -> IO ProgramDb
+updatePathProgsWith inheritedPath verbosity progs progdb =
+  foldM (flip (updatePathProg verbosity)) progdb progs
+  where
+    updatePathProg _verbosity prog progdb = do
+      newPath <- programSearchPathAsPATHVarWith inheritedPath (progSearchPath progdb)
+      let envOverrides = progOverrideEnv progdb
+          progOverrides = programOverrideEnv prog
+          prog' =
+            prog
+              { programOverrideEnv =
+                  [("PATH", Just newPath)]
+                    ++ filter ((/= "PATH") . fst) (envOverrides ++ progOverrides)
+              }
+      return $ updateProgram prog' progdb
 
 -- | Check that a program is configured and available to be run.
 --
