@@ -37,10 +37,6 @@ data BuildBackendToolchain = BuildBackendToolchain
   , toolchainGlobalPackages :: InstalledPackageIndex
   , toolchainPkgConfigDb :: Maybe PkgConfigDb
   }
-  deriving (Generic)
-
-instance Binary BuildBackendToolchain
-instance Structured BuildBackendToolchain
 
 -- | What a unit's configure gets of @extra-prog-path@. A program's units
 -- get their programs from the program, not from directories on the host.

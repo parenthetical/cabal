@@ -34,13 +34,25 @@ import Distribution.System (Platform)
 
 import Control.Monad (mfilter)
 import Control.Monad.IO.Class (liftIO)
+import System.Directory (getCurrentDirectory)
 import System.Environment (lookupEnv)
+import System.FilePath (isAbsolute, isPathSeparator, normalise, (</>))
 
 -- | The backend selected by CABAL_BUILD_BACKEND.
 getBuildBackend :: IO BuildBackend
-getBuildBackend =
-  maybe HostBuildBackend ProgramBuildBackend . mfilter (not . null)
-    <$> lookupEnv "CABAL_BUILD_BACKEND"
+getBuildBackend = do
+  mbackend <- mfilter (not . null) <$> lookupEnv "CABAL_BUILD_BACKEND"
+  maybe (return HostBuildBackend) (fmap ProgramBuildBackend . resolveBackendPath) mbackend
+
+-- | A bare name is looked up on PATH, but a path is resolved once here
+-- against cabal's initial working directory because later commands run
+-- with the project root as their working directory.
+resolveBackendPath :: FilePath -> IO FilePath
+resolveBackendPath path
+  | not (any isPathSeparator path) || isAbsolute path = return path
+  | otherwise = do
+      cwd <- getCurrentDirectory
+      return (normalise (cwd </> path))
 
 -- | The project's backend: the host backend unless CABAL_BUILD_BACKEND
 -- names a program.

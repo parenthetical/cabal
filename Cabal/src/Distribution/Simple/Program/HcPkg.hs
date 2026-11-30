@@ -20,7 +20,6 @@ module Distribution.Simple.Program.HcPkg
   , init
   , invoke
   , register
-  , writeRegistrationFileDirectly
   , unregister
   , recache
   , expose

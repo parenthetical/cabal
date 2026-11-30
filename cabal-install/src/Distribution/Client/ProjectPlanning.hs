@@ -614,7 +614,7 @@ rebuildInstallPlan
               $ do
                 compilerEtc <- phaseConfigureCompiler projectConfig
                 _ <- phaseConfigurePrograms projectConfig compilerEtc
-                (solverPlan, toolchain, totalIndexState, activeRepos) <-
+                (solverPlan, pkgConfigDB, totalIndexState, activeRepos) <-
                   phaseRunSolver
                     projectConfig
                     compilerEtc
@@ -625,7 +625,8 @@ rebuildInstallPlan
                   ) <-
                   phaseElaboratePlan
                     projectConfig
-                    toolchain
+                    compilerEtc
+                    pkgConfigDB
                     solverPlan
                     localPackages
 
@@ -697,7 +698,7 @@ rebuildInstallPlan
         -> (Compiler, Platform, ProgramDb)
         -> [PackageSpecifier UnresolvedSourcePackage]
         -> InstalledPackageIndex
-        -> Rebuild (SolverInstallPlan, BuildBackendToolchain, IndexUtils.TotalIndexState, IndexUtils.ActiveRepos)
+        -> Rebuild (SolverInstallPlan, Maybe PkgConfigDb, IndexUtils.TotalIndexState, IndexUtils.ActiveRepos)
       phaseRunSolver
         projectConfig@ProjectConfig
           { projectConfigShared
@@ -754,7 +755,7 @@ rebuildInstallPlan
                   Left msg -> do
                     reportPlanningFailure projectConfig (toolchainCompiler toolchain) (toolchainPlatform toolchain) localPackages
                     dieWithException verbosity $ PhaseRunSolverErr msg
-                  Right plan -> return (plan, toolchain, tis, ar)
+                  Right plan -> return (plan, toolchainPkgConfigDb toolchain, tis, ar)
           where
             corePackageDbs :: PackageDBStackCWD
             corePackageDbs =
@@ -776,7 +777,8 @@ rebuildInstallPlan
       phaseElaboratePlan
         :: HasCallStack
         => ProjectConfig
-        -> BuildBackendToolchain
+        -> (Compiler, Platform, ProgramDb)
+        -> Maybe PkgConfigDb
         -> SolverInstallPlan
         -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
         -> Rebuild
@@ -788,12 +790,8 @@ rebuildInstallPlan
           { projectConfigShared
           , projectConfigBuildOnly
           }
-        BuildBackendToolchain
-          { toolchainCompiler = compiler
-          , toolchainPlatform = platform
-          , toolchainProgramDb = compilerProgDb
-          , toolchainPkgConfigDb = pkgConfigDB
-          }
+        (compiler, platform, compilerProgDb)
+        pkgConfigDB
         solverPlan
         localPackages = do
           liftIO $ debug verbosity "Elaborating the install plan..."
@@ -1952,7 +1950,7 @@ elaborateInstallPlan
                     (Map.union external_lc_map lc_map)
                     cc
                 infoProgress $ dispLinkedComponent lc
-                -- NB: elab is setup to be the correct form for an
+                -- NB: elab2 is setup to be the correct form for an
                 -- indefinite library, or a definite library with no holes.
                 -- We will modify it in 'instantiateInstallPlan' to handle
                 -- instantiated packages.
@@ -1977,14 +1975,13 @@ elaborateInstallPlan
                                     )
                               }
                       }
-                  elab = elab2
 
                 -- 6. Construct the updated local maps
                 let cc_map' = extendConfiguredComponentMap cc cc_map
                     lc_map' = extendLinkedComponentMap lc lc_map
-                    exe_map' = maybe exe_map (\dir -> Map.insert cid dir exe_map) (inplace_bin_dir elab)
+                    exe_map' = maybe exe_map (\dir -> Map.insert cid dir exe_map) (inplace_bin_dir elab2)
 
-                return ((cc_map', lc_map', exe_map'), elab)
+                return ((cc_map', lc_map', exe_map'), elab2)
             where
               compLinkedLibDependencies = error "buildComponent: compLinkedLibDependencies"
               compOrderLibDependencies = error "buildComponent: compOrderLibDependencies"
@@ -1995,7 +1992,7 @@ elaborateInstallPlan
 
               -- NB: compLinkedLibDependencies and
               -- compOrderLibDependencies are defined when we define
-              -- 'elab'.
+              -- 'elab2'.
               external_lib_dep_sids = CD.select (== compSolverName) deps0
               external_exe_dep_sids = CD.select (== compSolverName) exe_deps0
 
@@ -2112,12 +2109,12 @@ elaborateInstallPlan
           -- pkgInstalledId, which is calculated by hashing many
           -- of the other fields of the elaboratedPackage.
           elaborationWarnings
-          return elab
+          return elab2
           where
             (elab0@ElaboratedConfiguredPackage{..}, elaborationWarnings) =
               elaborateSolverToCommon pkg
 
-            elab1 =
+            elab2 =
               elab0
                 { elabUnitId = newSimpleUnitId pkgInstalledId
                 , elabComponentId = pkgInstalledId
@@ -2125,8 +2122,6 @@ elaborateInstallPlan
                 , elabPkgOrComp = ElabPackage $ ElaboratedPackage{..}
                 , elabModuleShape = modShape
                 }
-
-            elab = elab1
 
             modShape =
               maybe
@@ -2142,7 +2137,7 @@ elaborateInstallPlan
                     hashedInstalledPackageId
                       ( packageHashInputs
                           elaboratedSharedConfig
-                          elab -- recursive use of elab
+                          elab2 -- recursive use of elab2
                       )
 
             -- Need to filter out internal dependencies, because they don't

@@ -7,7 +7,6 @@ module Distribution.Simple.GHC.Build.ExtraSources where
 
 import Control.Monad
 import Data.Foldable
-import qualified Data.Text as Text
 import Distribution.Simple.Flag
 import qualified Distribution.Simple.GHC.Internal as Internal
 import Distribution.Simple.Program
@@ -244,11 +243,7 @@ buildExtraSources
                   ExtraSourceCommand
                     { extraSourceFile = getSymbolicPath sourceFile
                     , extraSourceObjectFile =
-                        getSymbolicPath $
-                          objectFilePath
-                            (fromFlag (ghcOptObjDir opts))
-                            (Text.unpack (fromFlagOrDefault "o" (ghcOptObjSuffix opts)))
-                            sourceFile
+                        getSymbolicPath $ objectFilePathFromOptions opts sourceFile
                     , extraSourceCall =
                         GhcCall
                           { ghcCallProgram = ghcProg

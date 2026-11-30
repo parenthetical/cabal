@@ -126,7 +126,7 @@ import Control.Concurrent.STM (TVar, atomically, modifyTVar, newTVarIO)
 import Control.Exception (ErrorCall, Handler (..), SomeAsyncException, assert, catches, onException)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import GHC.Clock (getMonotonicTime)
-import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesDirectoryExist, getPermissions, listDirectory, removePathForcibly, setOwnerWritable, setPermissions)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, getPermissions, listDirectory, pathIsSymbolicLink, removePathForcibly, setOwnerWritable, setPermissions)
 import System.FilePath (dropDrive, normalise, takeDirectory, takeFileName, (<.>), (</>))
 import System.IO (Handle, IOMode (AppendMode), withFile)
 import System.Semaphore (SemaphoreIdentifier)
@@ -644,7 +644,7 @@ buildInplaceUnpackedPackage
                 whenReconfigure $ do
                   mbLBI <- runConfigure
                   invalidatePackageRegFileMonitor packageFileMonitor
-                  updatePackageConfigFileMonitor packageFileMonitor (getSymbolicPath srcdir) pkg
+                  updatePackageConfigFileMonitor packageFileMonitor pkgshared (getSymbolicPath srcdir) pkg
                   return mbLBI
           PBBuildPhase{runBuild} ->
                 whenRebuild $ withFileMonitor runBuild
@@ -695,7 +695,7 @@ buildInplaceUnpackedPackage
 
       dparams = elabDistDirParams pkgshared pkg
 
-      packageFileMonitor = newPackageFileMonitor pkgshared distDirLayout dparams
+      packageFileMonitor = newPackageFileMonitor distDirLayout dparams
 
       withFileMonitor :: IO [MonitorFilePath] -> IO ()
       withFileMonitor runAction = do
@@ -731,6 +731,7 @@ buildInplaceUnpackedPackage
                   pkg
         updatePackageBuildFileMonitor
           packageFileMonitor
+          pkgshared
           (getSymbolicPath srcdir)
           timestamp
           pkg
@@ -917,15 +918,43 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
         (buildBackendReplConfigurationFile <$> backendReplRuntime)
           <|> (buildBackendUnitConfigurationFile <$> backendTestRuntime)
       hasHaddockTargets = not (null (elabHaddockTargets pkg))
-      restoreBuildTree source destination = do
+      restoreBuildTree = restoreBuildTreeAfterCreation (\_ -> return ())
+
+      restoreBuildTreeAfterCreation afterCreation source destination = do
         let destinationPath = interpretSymbolicPath (Just srcdir) destination
         removePathForcibly destinationPath
         createDirectoryIfMissingVerbose verbosity True destinationPath
+        afterCreation destinationPath
         copyDirectoryRecursive verbosity source destinationPath
         copiedFiles <- getDirectoryContentsRecursive destinationPath
         for_ copiedFiles $ \file -> do
           permissions <- getPermissions (destinationPath </> file)
           setPermissions (destinationPath </> file) (setOwnerWritable True permissions)
+
+      restoredSourceDistMarkerFile :: FilePath
+      restoredSourceDistMarkerFile = ".cabal-restored-build-tree"
+
+      restoreSourceDistBuildTree source = do
+        let destinationPath = interpretSymbolicPath (Just srcdir) (makeSymbolicPath "dist")
+            markerPath = destinationPath </> restoredSourceDistMarkerFile
+        destinationExists <- pathExistsIncludingSymlinks destinationPath
+        restoredByCabal <- doesFileExist markerPath
+        when (destinationExists && not restoredByCabal) $
+          dieWithException verbosity $
+            ConfigStateFileException $
+              "Refusing to replace "
+                ++ destinationPath
+                ++ " because cabal did not create it."
+        restoreBuildTreeAfterCreation
+          (\restoredPath -> writeFile (restoredPath </> restoredSourceDistMarkerFile) "")
+          source
+          (makeSymbolicPath "dist")
+
+      pathExistsIncludingSymlinks path = do
+        exists <- doesPathExist path
+        if exists
+          then return True
+          else pathIsSymbolicLink path `catch` \(_ :: IOException) -> return False
   runtimeLocalBuildInfo <- for backendConfigurationFile $ \configurationFile ->
     annotateFailureNoLog ConfigureFailed $ do
       configuredOrError <-
@@ -934,7 +963,7 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
       case configuredOrError of
         Left Cabal.ConfigStateFileBadVersion{} -> do
           for_ backendReplRuntime $ \runtime ->
-            restoreBuildTree (buildBackendReplConfiguredBuildTree runtime) (makeSymbolicPath "dist")
+            restoreSourceDistBuildTree (buildBackendReplConfiguredBuildTree runtime)
           return Nothing
         Left err -> throwIO err
         Right localBuildInfo -> do
@@ -1003,7 +1032,12 @@ runBuildBackendUnitTargets verbosity distDirLayout buildSettings shared plan rpk
                 copyFile
                   configurationFile
                   (interpretSymbolicPath (Just srcdir) (Cabal.localBuildInfoFile builddir))
-              for_ backendTestRuntime $ \runtime ->
+              for_ backendTestRuntime $ \runtime -> do
+                let sourceDistPath = interpretSymbolicPath (Just srcdir) (makeSymbolicPath "dist")
+                sourceDistExists <- pathExistsIncludingSymlinks sourceDistPath
+                unless sourceDistExists $ do
+                  createDirectoryIfMissingVerbose verbosity True sourceDistPath
+                  writeFile (sourceDistPath </> restoredSourceDistMarkerFile) ""
                 for_ (buildBackendUnitExecutablePaths runtime) $ \executable -> do
                   let name = takeFileName executable
                       destination = interpretSymbolicPath (Just srcdir) (makeSymbolicPath ("dist" </> "build" </> name </> name))

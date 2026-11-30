@@ -20,6 +20,8 @@ import Distribution.Client.Types hiding
   )
 
 import Distribution.InstalledPackageInfo (InstalledPackageInfo)
+import Distribution.Simple.Compiler (PackageDBStackCWD)
+import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.LocalBuildInfo
   ( ComponentName (..)
   )
@@ -41,10 +43,19 @@ import qualified Data.Set as Set
 -- for other changes. This is the purpose of 'updatePackageConfigFileMonitor'
 -- and 'updatePackageBuildFileMonitor'.
 data PackageFileMonitor = PackageFileMonitor
-  { pkgFileMonitorConfig :: FileMonitor ElaboratedConfiguredPackage ()
+  { pkgFileMonitorConfig :: FileMonitor PackageFileMonitorConfigKey ()
   , pkgFileMonitorBuild :: FileMonitor (Set ComponentName) BuildResultMisc
   , pkgFileMonitorReg :: FileMonitor () (Maybe InstalledPackageInfo)
   }
+
+-- | Everything that affects configuring a package. The package database
+-- stack and install directories are derived from the shared config, so they
+-- are part of the key even though they are not stored in the package.
+type PackageFileMonitorConfigKey =
+  ( ElaboratedConfiguredPackage
+  , PackageDBStackCWD
+  , Maybe (InstallDirs.InstallDirs FilePath)
+  )
 
 -- | This is all the components of the 'BuildResult' other than the
 -- @['InstalledPackageInfo']@.
@@ -54,19 +65,17 @@ data PackageFileMonitor = PackageFileMonitor
 type BuildResultMisc = (DocsResult, TestsResult)
 
 newPackageFileMonitor
-  :: ElaboratedSharedConfig
-  -> DistDirLayout
+  :: DistDirLayout
   -> DistDirParams
   -> PackageFileMonitor
 newPackageFileMonitor
-  shared
   DistDirLayout{distPackageCacheFile}
   dparams =
     PackageFileMonitor
       { pkgFileMonitorConfig =
           FileMonitor
             { fileMonitorCacheFile = distPackageCacheFile dparams "config"
-            , fileMonitorKeyValid = (==) `on` normaliseConfiguredPackage shared
+            , fileMonitorKeyValid = (==)
             , fileMonitorCheckIfOnlyValueChanged = False
             }
       , pkgFileMonitorBuild =
@@ -83,14 +92,22 @@ newPackageFileMonitor
 -- | Helper function for 'checkPackageFileMonitorChanged',
 -- 'updatePackageConfigFileMonitor' and 'updatePackageBuildFileMonitor'.
 --
--- It selects the info from a 'ElaboratedConfiguredPackage' that are used by
--- the 'FileMonitor's (in the 'PackageFileMonitor') to detect value changes.
+-- It selects the info from an 'ElaboratedConfiguredPackage' and its
+-- 'ElaboratedSharedConfig' that are used by the 'FileMonitor's (in the
+-- 'PackageFileMonitor') to detect value changes.
 packageFileMonitorKeyValues
-  :: ElaboratedConfiguredPackage
-  -> (ElaboratedConfiguredPackage, Set ComponentName)
-packageFileMonitorKeyValues elab =
-  (elab_config, buildComponents)
+  :: ElaboratedSharedConfig
+  -> ElaboratedConfiguredPackage
+  -> (PackageFileMonitorConfigKey, Set ComponentName)
+packageFileMonitorKeyValues shared elab =
+  (configKey, buildComponents)
   where
+    configKey =
+      ( normaliseConfiguredPackage shared elab_config
+      , elabPackageDBStack shared elab_config
+      , elabInstallDirs shared elab_config
+      )
+
     -- The first part is the value used to guard (re)configuring the package.
     -- That is, if this value changes then we will reconfigure.
     -- The ElaboratedConfiguredPackage consists mostly (but not entirely) of
@@ -132,12 +149,14 @@ packageFileMonitorKeyValues elab =
 -- rebuilding or reconfiguring and rebuilding.
 checkPackageFileMonitorChanged
   :: PackageFileMonitor
+  -> ElaboratedSharedConfig
   -> ElaboratedConfiguredPackage
   -> FilePath
   -> [BuildStatus]
   -> IO (Either BuildStatusRebuild BuildResult)
 checkPackageFileMonitorChanged
   PackageFileMonitor{..}
+  shared
   pkg
   srcdir
   depsBuildStatus = do
@@ -204,18 +223,20 @@ checkPackageFileMonitorChanged
                 where
                   (docsResult, testsResult) = buildResult
     where
-      (pkgconfig, buildComponents) = packageFileMonitorKeyValues pkg
+      (pkgconfig, buildComponents) = packageFileMonitorKeyValues shared pkg
       changedToMaybe :: MonitorChanged a b -> Maybe b
       changedToMaybe (MonitorChanged _) = Nothing
       changedToMaybe (MonitorUnchanged x _) = Just x
 
 updatePackageConfigFileMonitor
   :: PackageFileMonitor
+  -> ElaboratedSharedConfig
   -> FilePath
   -> ElaboratedConfiguredPackage
   -> IO ()
 updatePackageConfigFileMonitor
   PackageFileMonitor{pkgFileMonitorConfig}
+  shared
   srcdir
   pkg =
     updateFileMonitor
@@ -226,10 +247,11 @@ updatePackageConfigFileMonitor
       pkgconfig
       ()
     where
-      (pkgconfig, _buildComponents) = packageFileMonitorKeyValues pkg
+      (pkgconfig, _buildComponents) = packageFileMonitorKeyValues shared pkg
 
 updatePackageBuildFileMonitor
   :: PackageFileMonitor
+  -> ElaboratedSharedConfig
   -> FilePath
   -> MonitorTimestamp
   -> ElaboratedConfiguredPackage
@@ -239,6 +261,7 @@ updatePackageBuildFileMonitor
   -> IO ()
 updatePackageBuildFileMonitor
   PackageFileMonitor{pkgFileMonitorBuild}
+  shared
   srcdir
   timestamp
   pkg
@@ -253,7 +276,7 @@ updatePackageBuildFileMonitor
       buildComponents'
       buildResult
     where
-      (_pkgconfig, buildComponents) = packageFileMonitorKeyValues pkg
+      (_pkgconfig, buildComponents) = packageFileMonitorKeyValues shared pkg
 
       -- If the only thing that's changed is that we're now building extra
       -- components, then we can avoid later unnecessary rebuilds by saving the

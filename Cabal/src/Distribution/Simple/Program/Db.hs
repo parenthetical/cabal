@@ -517,21 +517,12 @@ updatePathProgDb = updatePathProgDbWith Nothing
 -- | See 'updatePathProgDb', with the given value in place of the inherited
 -- @$PATH@.
 updatePathProgDbWith :: Maybe String -> Verbosity -> ProgramDb -> IO ProgramDb
-updatePathProgDbWith inheritedPath verbosity progdb =
-  updatePathProgsWith inheritedPath verbosity (Map.elems (configuredProgs progdb)) progdb
-
--- | See 'updatePathProgDb'
-updatePathProgs :: Verbosity -> [ConfiguredProgram] -> ProgramDb -> IO ProgramDb
-updatePathProgs = updatePathProgsWith Nothing
-
--- | See 'updatePathProgDbWith'.
-updatePathProgsWith :: Maybe String -> Verbosity -> [ConfiguredProgram] -> ProgramDb -> IO ProgramDb
-updatePathProgsWith inheritedPath verbosity progs progdb =
-  foldM (flip (updatePathProg verbosity)) progdb progs
+updatePathProgDbWith inheritedPath _verbosity progdb =
+  foldM (flip updatePathProg) progdb (Map.elems (configuredProgs progdb))
   where
-    updatePathProg _verbosity prog progdb = do
-      newPath <- programSearchPathAsPATHVarWith inheritedPath (progSearchPath progdb)
-      let envOverrides = progOverrideEnv progdb
+    updatePathProg prog programDb = do
+      newPath <- programSearchPathAsPATHVarWith inheritedPath (progSearchPath programDb)
+      let envOverrides = progOverrideEnv programDb
           progOverrides = programOverrideEnv prog
           prog' =
             prog
@@ -539,7 +530,7 @@ updatePathProgsWith inheritedPath verbosity progs progdb =
                   [("PATH", Just newPath)]
                     ++ filter ((/= "PATH") . fst) (envOverrides ++ progOverrides)
               }
-      return $ updateProgram prog' progdb
+      return $ updateProgram prog' programDb
 
 -- | Check that a program is configured and available to be run.
 --

@@ -618,7 +618,7 @@ libraryInstalledPackageInfo adjustRelIncDirs pkg abi_hash lib comp platform with
       | otherwise =
           (libdir installDirs : dynlibdir installDirs : extraLibDirs', [])
     expectLibraryComponent (Just attribute) = attribute
-    expectLibraryComponent Nothing = error "generalInstalledPackageInfo: Expected a library component, got something else."
+    expectLibraryComponent Nothing = error "libraryInstalledPackageInfo: Expected a library component, got something else."
 
 -- the compiler doesn't understand the dynamic-library-dirs field so we
 -- add the dyn directory to the "normal" list in the library-dirs field

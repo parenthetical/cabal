@@ -237,6 +237,7 @@ rebuildTargetsDryRun distDirLayout@DistDirLayout{..} shared =
       change <-
         checkPackageFileMonitorChanged
           packageFileMonitor
+          shared
           pkg
           srcdir
           depsBuildStatus
@@ -251,7 +252,6 @@ rebuildTargetsDryRun distDirLayout@DistDirLayout{..} shared =
         packageFileMonitor :: PackageFileMonitor
         packageFileMonitor =
           newPackageFileMonitor
-            shared
             distDirLayout
             (elabDistDirParams shared pkg)
 

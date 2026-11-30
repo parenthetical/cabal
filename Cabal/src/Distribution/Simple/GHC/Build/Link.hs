@@ -32,6 +32,7 @@ import Distribution.Simple.GHC.Build.Utils
   , flibBuildName
   , flibTargetName
   , objectFilePath
+  , objectFilePathFromOptions
   , withDynFLib
   )
 import Distribution.Simple.GHC.ImplInfo
@@ -485,10 +486,8 @@ linkExecutable haskellModules mainModuleName linkerOpts (way, buildOpts) targetD
                     ++ [objectFile (ModuleName.toFilePath mainModuleName) | _ <- fromNubListR (ghcOptInputFiles compileOpts)]
             }
           where
-            objectSuffix = Text.unpack (fromFlagOrDefault (Text.pack "o") (ghcOptObjSuffix compileOpts))
-            objectFile modulePath = case flagToMaybe (ghcOptObjDir compileOpts) of
-              Just objectDir -> coerceSymbolicPath objectDir </> makeRelativePathEx (modulePath <.> objectSuffix)
-              Nothing -> makeSymbolicPath (modulePath <.> objectSuffix)
+            objectFile modulePath =
+              objectFilePathFromOptions compileOpts (makeSymbolicPath modulePath)
         _ -> compileOpts
       linkOpts =
         baseOpts

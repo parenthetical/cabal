@@ -21,12 +21,10 @@ module Distribution.Simple.Program.GHC
   , ghcSupports
   , ghcInvocation
   , renderGhcOptions
-  , renderGhcOptionsWith
   , runGHC
   , runGHCWithResponseFile
   , runReplProgram
   , packageDbArgsDb
-  , packageDbArgsDbWith
   , normaliseGhcArgs
   ) where
 

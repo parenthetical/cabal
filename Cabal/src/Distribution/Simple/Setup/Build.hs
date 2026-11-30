@@ -181,8 +181,9 @@ buildOptions progDb showOrParseArgs =
     , option
         []
         ["write-haskell-module-commands"]
-        ( "Write the arguments of the compiler calls for the Haskell modules to "
-            ++ "this file instead of making the calls, and stop before linking"
+        ( "Write the binary GhcCall records of the compiler calls for the "
+            ++ "Haskell modules to this file instead of making the calls, and "
+            ++ "stop before linking"
         )
         buildHaskellModuleCommandsFile
         (\v flags -> flags{buildHaskellModuleCommandsFile = v})
