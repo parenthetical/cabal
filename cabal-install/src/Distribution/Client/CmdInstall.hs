@@ -20,6 +20,11 @@ module Distribution.Client.CmdInstall
 import Distribution.Client.Compat.Prelude
 import Prelude ()
 
+import Distribution.Client.BuildBackend
+  ( BuildBackend (..)
+  , configureBuildBackendCompiler
+  , getBuildBackend
+  )
 import Distribution.Client.CmdErrorMessages
 import Distribution.Client.CmdSdist
 import Distribution.Client.ProjectOrchestration
@@ -52,6 +57,7 @@ import Distribution.Client.InstallSymlink
   ( Symlink (..)
   , promptRun
   , symlinkBinary
+  , symlinkBinaryWith
   , symlinkableBinary
   , trySymlink
   )
@@ -68,6 +74,9 @@ import Distribution.Client.ProjectConfig
   , resolveBuildTimeSettings
   , withGlobalConfig
   , withProjectOrGlobalConfig
+  )
+import Distribution.Client.ProjectBuilding.BuildBackend
+  ( installExecutableWithBackend
   )
 import Distribution.Client.ProjectConfig.Types
   ( MapMappend (..)
@@ -283,6 +292,7 @@ data InstallExe = InstallExe
   , mkFinalExeName :: UnqualComponentName -> FilePath
   -- ^ A function to get an exe's final possibly different to the name in the
   -- store.
+  , installBuildBackend :: BuildBackend
   }
 
 installCommand :: CommandUI (NixStyleFlags ClientInstallFlags)
@@ -365,6 +375,12 @@ installAction flags@NixStyleFlags{extraFlags, configFlags, installFlags, project
 
     normalisedTargetStrings = if null targetStrings then ["."] else targetStrings
 
+  buildBackend <- getBuildBackend
+  case buildBackend of
+    ProgramBuildBackend backend | installLibs ->
+      dieWithException verbosity $ BuildBackendInstallLibs backend
+    _ -> return ()
+
   -- Note the logic here is rather goofy. Target selectors of the form "foo:bar" also parse as uris.
   -- However, we want install to also take uri arguments. Hence, we only parse uri arguments in the case where
   -- no project file is present (including an implicit one derived from being in a package directory)
@@ -441,23 +457,6 @@ installAction flags@NixStyleFlags{extraFlags, configFlags, installFlags, project
         . userSpecifyArgss (Map.toList (getMapMappend packageConfigProgramArgs))
         $ configProgDb
 
-  -- progDb is a program database with compiler tools configured properly
-  (compiler@Compiler{compilerId = CompilerId compilerFlavor compilerVersion}, platform, progDb) <-
-    configCompilerEx hcFlavor hcPath hcPkg preProgDb verbosity
-
-  let
-    GhcImplInfo{supportsPkgEnvFiles} = getImplInfo compiler
-
-  (usedPackageEnvFlag, envFile) <- getEnvFile clientInstallFlags platform compilerVersion
-  (usedExistingPkgEnvFile, existingEnvEntries) <-
-    getExistingEnvEntries verbosity compilerFlavor supportsPkgEnvFiles envFile
-  packageDbs <- getPackageDbStack compiler projectConfigStoreDir projectConfigLogsDir projectConfigPackageDBs
-  installedIndex <- getInstalledPackages verbosity compiler packageDbs progDb
-
-  let
-    (envSpecs, nonGlobalEnvEntries) =
-      getEnvSpecsAndNonGlobalEntries installedIndex existingEnvEntries installLibs
-
   -- Second, we need to use a fake project to let Cabal build the
   -- installables correctly. For that, we need a place to put a
   -- temporary dist directory.
@@ -465,6 +464,29 @@ installAction flags@NixStyleFlags{extraFlags, configFlags, installFlags, project
 
   withTempDirectory globalTmp "cabal-install." $ \tmpDir -> do
     distDirLayout <- establishDummyDistDirLayout verbosity config tmpDir
+    configWithBackend <- selectProjectBuildBackend verbosity distDirLayout config
+    let selectedBuildBackend = projectBuildBackend (projectConfigShared configWithBackend)
+
+    -- progDb is a program database with compiler tools configured properly
+    (compiler@Compiler{compilerId = CompilerId compilerFlavor compilerVersion}, platform, progDb) <-
+      case selectedBuildBackend of
+        HostBuildBackend -> configCompilerEx hcFlavor hcPath hcPkg preProgDb verbosity
+        ProgramBuildBackend _ ->
+          runRebuild tmpDir $
+            configureBuildBackendCompiler selectedBuildBackend verbosity distDirLayout configWithBackend
+
+    let
+      GhcImplInfo{supportsPkgEnvFiles} = getImplInfo compiler
+
+    (usedPackageEnvFlag, envFile) <- getEnvFile clientInstallFlags platform compilerVersion
+    (usedExistingPkgEnvFile, existingEnvEntries) <-
+      getExistingEnvEntries verbosity compilerFlavor supportsPkgEnvFiles envFile
+    packageDbs <- getPackageDbStack compiler projectConfigStoreDir projectConfigLogsDir projectConfigPackageDBs
+    installedIndex <- getInstalledPackages verbosity compiler packageDbs progDb
+
+    let
+      (envSpecs, nonGlobalEnvEntries) =
+        getEnvSpecsAndNonGlobalEntries installedIndex existingEnvEntries installLibs
 
     uriSpecs <-
       runRebuild tmpDir $
@@ -472,8 +494,8 @@ installAction flags@NixStyleFlags{extraFlags, configFlags, installFlags, project
           verbosity
           distDirLayout
           (Just compiler)
-          (projectConfigShared config)
-          (projectConfigBuildOnly config)
+          (projectConfigShared configWithBackend)
+          (projectConfigBuildOnly configWithBackend)
           [ProjectPackageRemoteTarball uri | uri <- uris]
 
     -- check for targets already in env
@@ -505,7 +527,7 @@ installAction flags@NixStyleFlags{extraFlags, configFlags, installFlags, project
     baseCtx <-
       establishDummyProjectBaseContext
         verbosity
-        config
+        configWithBackend
         distDirLayout
         (envSpecs' ++ pkgSpecs ++ uriSpecs)
         InstallCommand
@@ -917,14 +939,18 @@ prepareExeInstall
   InstallCfg{verbosity, baseCtx, buildCtx, platform, compiler, installConfigFlags, installClientFlags} = do
     installPath <- defaultInstallPath
     let storeDirLayout = cabalStoreDirLayout $ cabalDirLayout baseCtx
+        buildBackend = projectBuildBackend (projectConfigShared (projectConfig baseCtx))
 
         prefix = fromFlagOrDefault "" (fmap InstallDirs.fromPathTemplate (configProgPrefix installConfigFlags))
         suffix = fromFlagOrDefault "" (fmap InstallDirs.fromPathTemplate (configProgSuffix installConfigFlags))
 
         mkUnitBinDir :: UnitId -> FilePath
-        mkUnitBinDir =
-          InstallDirs.bindir
-            . storePackageInstallDirs' storeDirLayout compiler
+        mkUnitBinDir = case buildBackend of
+          HostBuildBackend ->
+            InstallDirs.bindir
+              . storePackageInstallDirs' storeDirLayout compiler
+          ProgramBuildBackend _ -> \unit ->
+            distBuildBackendResultLink (distDirLayout baseCtx) </> prettyShow unit </> "bin"
 
         mkExeName :: UnqualComponentName -> FilePath
         mkExeName exe = unUnqualComponentName exe <.> exeExtension platform
@@ -956,7 +982,7 @@ prepareExeInstall
 
     installMethod <- flagElim defaultMethod return $ cinstInstallMethod installClientFlags
 
-    return $ InstallExe installMethod installdir mkUnitBinDir mkExeName mkFinalExeName
+    return $ InstallExe installMethod installdir mkUnitBinDir mkExeName mkFinalExeName buildBackend
 
 -- | Install any built library by adding it to the default ghc environment
 installLibraries
@@ -1146,7 +1172,7 @@ installCheckUnitExes
   installCheck
   verbosity
   overwritePolicy
-  installExe@InstallExe{installMethod, installDir, mkSourceBinDir, mkExeName, mkFinalExeName}
+  installExe@InstallExe{installMethod, installDir, mkSourceBinDir, mkExeName, mkFinalExeName, installBuildBackend}
   (unit, components) = do
     symlinkables :: [Bool] <- traverse (symlinkableBinary . symlink overwritePolicy installExe unit) exes
     case installCheck of
@@ -1165,6 +1191,7 @@ installCheckUnitExes
         success <-
           installBuiltExe
             verbosity
+            installBuildBackend
             overwritePolicy
             (mkSourceBinDir unit)
             (mkExeName exe)
@@ -1189,6 +1216,7 @@ installCheckUnitExes
 -- | Install a specific exe.
 installBuiltExe
   :: Verbosity
+  -> BuildBackend
   -> OverwritePolicy
   -> FilePath
   -- ^ The directory where the built exe is located
@@ -1203,6 +1231,7 @@ installBuiltExe
   -- ^ Whether the installation was successful
 installBuiltExe
   verbosity
+  buildBackend
   overwritePolicy
   sourceDir
   exeName
@@ -1210,18 +1239,19 @@ installBuiltExe
   installdir
   InstallMethodSymlink = do
     notice verbosity $ "Symlinking '" <> exeName <> "' to '" <> destination <> "'"
-    symlinkBinary
-      ( Symlink
-          overwritePolicy
-          installdir
-          sourceDir
-          finalExeName
-          exeName
-      )
+    let link = Symlink overwritePolicy installdir sourceDir finalExeName exeName
+    case buildBackend of
+      HostBuildBackend -> symlinkBinary link
+      ProgramBuildBackend backend ->
+        symlinkBinaryWith
+          (\installedPath -> installExecutableWithBackend verbosity backend source installedPath InstallMethodSymlink)
+          link
     where
+      source = sourceDir </> exeName
       destination = installdir </> finalExeName
 installBuiltExe
   verbosity
+  buildBackend
   overwritePolicy
   sourceDir
   exeName
@@ -1230,11 +1260,15 @@ installBuiltExe
   InstallMethodCopy = do
     notice verbosity $ "Copying '" <> exeName <> "' to '" <> destination <> "'"
     exists <- doesPathExist destination
-    case (exists, overwritePolicy) of
+    success <- case (exists, overwritePolicy) of
       (True, NeverOverwrite) -> pure False
       (True, AlwaysOverwrite) -> overwrite
       (True, PromptOverwrite) -> maybeOverwrite
       (False, _) -> copy
+    case (buildBackend, success) of
+      (ProgramBuildBackend backend, True) ->
+        True <$ installExecutableWithBackend verbosity backend source destination InstallMethodCopy
+      _ -> pure success
     where
       source = sourceDir </> exeName
       destination = installdir </> finalExeName

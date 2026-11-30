@@ -14,6 +14,7 @@ module Distribution.Client.InstallSymlink
   ( Symlink (..)
   , symlinkBinaries
   , symlinkBinary
+  , symlinkBinaryWith
   , symlinkableBinary
   , trySymlink
   , promptRun
@@ -311,13 +312,19 @@ symlinkableBinary = onSymlinkBinary (return True) (return True) (return False) (
 -- file there already that we did not own. Other errors like permission errors
 -- just propagate as exceptions.
 symlinkBinary :: Symlink -> IO Bool
-symlinkBinary inputs@Symlink{publicBindir, privateBindir, publicName, privateName} = do
-  onSymlinkBinary mkLink overwrite (return False) maybeOverwrite inputs
+symlinkBinary inputs@Symlink{publicBindir, privateBindir, publicName, privateName} =
+  symlinkBinaryWith createLink inputs
   where
     relativeBindir = makeRelative (normalise publicBindir) privateBindir
+    createLink destination = createFileLink (relativeBindir </> privateName) destination
 
+-- | 'symlinkBinary' with an action that creates the link at the destination.
+symlinkBinaryWith :: (FilePath -> IO ()) -> Symlink -> IO Bool
+symlinkBinaryWith createLink inputs@Symlink{publicBindir, publicName} =
+  onSymlinkBinary mkLink overwrite (return False) maybeOverwrite inputs
+  where
     mkLink :: IO Bool
-    mkLink = True <$ createFileLink (relativeBindir </> privateName) (publicBindir </> publicName)
+    mkLink = True <$ createLink (publicBindir </> publicName)
 
     rmLink :: IO Bool
     rmLink = True <$ removeFileForcibly (publicBindir </> publicName)

@@ -3,6 +3,7 @@
 -- CABAL_BUILD_BACKEND ("Distribution.Client.ProjectBuilding.BuildBackend").
 module Distribution.Client.BuildBackend
   ( module Distribution.Client.BuildBackend.Types
+  , getBuildBackend
   , projectBuildBackend
   , buildBackendCompilerDescription
   , configureBuildBackendCompiler
@@ -31,7 +32,15 @@ import Distribution.Simple.PackageIndex (InstalledPackageIndex)
 import Distribution.Simple.Program.Db (ProgramDb)
 import Distribution.System (Platform)
 
+import Control.Monad (mfilter)
 import Control.Monad.IO.Class (liftIO)
+import System.Environment (lookupEnv)
+
+-- | The backend selected by CABAL_BUILD_BACKEND.
+getBuildBackend :: IO BuildBackend
+getBuildBackend =
+  maybe HostBuildBackend ProgramBuildBackend . mfilter (not . null)
+    <$> lookupEnv "CABAL_BUILD_BACKEND"
 
 -- | The project's backend: the host backend unless CABAL_BUILD_BACKEND
 -- names a program.

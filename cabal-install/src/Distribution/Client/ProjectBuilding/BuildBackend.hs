@@ -33,6 +33,8 @@
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
+  , installExecutableWithBackend
+  , InstallExecutableRequest (..)
   , UnitEnvironmentRequest (..)
   , BuildBackendPkgConfigModules (..)
   , readBuildBackendPkgConfigDb
@@ -58,6 +60,7 @@ import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.RebuildMonad (Rebuild, monitorFileHashed, monitorFiles)
 
 import Distribution.Client.ProjectConfig.Types (MapLast (..), MapMappend (..), PackageConfig (..), ProjectConfig (..), ProjectConfigShared (..))
+import Distribution.Client.Types.InstallMethod (InstallMethod)
 import Distribution.Client.Types.PackageLocation (PackageLocation (..))
 import qualified Distribution.Compat.Graph as Graph
 import Distribution.Package (UnitId)
@@ -131,6 +134,42 @@ buildUnitsWithBackend verbosity distDirLayout backend plan shared
       , null (elabReplTarget elab)
       , null (elabHaddockTargets elab)
       ]
+
+-- | What cabal writes to the standard input of @PROGRAM install-executable@.
+-- For a symlink installation, the destination becomes a persistent link to
+-- the source. For a copy installation, cabal has already copied the source,
+-- and the backend retains what the copy refers to.
+data InstallExecutableRequest = InstallExecutableRequest
+  { installExecutableSource :: FilePath
+  , installExecutableDestination :: FilePath
+  , installExecutableMethod :: InstallMethod
+  }
+  deriving (Generic)
+
+instance Binary InstallExecutableRequest
+instance Structured InstallExecutableRequest
+
+-- | Publish a built executable through the backend so its output remains
+-- available after the project's temporary build result is removed.
+installExecutableWithBackend :: Verbosity -> FilePath -> FilePath -> FilePath -> InstallMethod -> IO ()
+installExecutableWithBackend verbosity backend source destination installMethod = do
+  let request =
+        InstallExecutableRequest
+          { installExecutableSource = source
+          , installExecutableDestination = destination
+          , installExecutableMethod = installMethod
+          }
+      backendProcess =
+        (proc backend ["install-executable"])
+          { Process.std_in = Process.CreatePipe
+          }
+  (exitCode, ()) <- rawSystemProcAction verbosity backendProcess $ \maybeStdin _ _ ->
+    for_ maybeStdin $ \stdinHandle -> do
+      LBS.hPut stdinHandle (structuredEncode request)
+      hClose stdinHandle
+  case exitCode of
+    ExitSuccess -> return ()
+    ExitFailure code -> dieWithException verbosity $ BuildBackendFailed backend code
 
 -- | What @PROGRAM pkg-config-modules@ prints: the pkg-config modules
 -- that the build backend provides, and the files whose change changes

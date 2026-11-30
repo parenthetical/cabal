@@ -191,6 +191,7 @@ data CabalInstallException
   | BuildBackendUnreadableAnswer FilePath String
   | BuildBackendChoosesPrograms FilePath [String]
   | BuildBackendMissingExecutable FilePath FilePath
+  | BuildBackendInstallLibs FilePath
   deriving (Show)
 
 exceptionCodeCabalInstall :: CabalInstallException -> Int
@@ -353,6 +354,7 @@ exceptionCodeCabalInstall e = case e of
   BuildBackendUnreadableAnswer{} -> 7172
   BuildBackendChoosesPrograms{} -> 7171
   BuildBackendMissingExecutable{} -> 7173
+  BuildBackendInstallLibs{} -> 7174
 
 exceptionMessageCabalInstall :: CabalInstallException -> String
 exceptionMessageCabalInstall e = case e of
@@ -904,6 +906,8 @@ exceptionMessageCabalInstall e = case e of
       ++ ". Remove them from the command line and the project's configuration."
   BuildBackendMissingExecutable backend executable ->
     "The build of the build backend " ++ backend ++ " doesn't have " ++ executable ++ "."
+  BuildBackendInstallLibs backend ->
+    "The build backend " ++ backend ++ " doesn't support cabal install --lib. It installs executables only."
   ProjectConfigNoPackages configPath ->
     concat
       [ "The project config '"

@@ -44,6 +44,7 @@ module Distribution.Client.ProjectOrchestration
     CurrentCommand (..)
   , establishProjectBaseContext
   , establishProjectBaseContextWithRoot
+  , selectProjectBuildBackend
   , ProjectBaseContext (..)
   , BuildTimeSettings (..)
   , commandLineFlagsToProjectConfig
@@ -108,8 +109,6 @@ module Distribution.Client.ProjectOrchestration
   ) where
 
 import Distribution.Client.Compat.Prelude
-import Control.Monad (mfilter)
-import System.Environment (lookupEnv)
 import System.Directory
   ( makeAbsolute
   )
@@ -117,8 +116,8 @@ import Prelude ()
 
 import Distribution.Client.ProjectBuilding
 import Distribution.Client.BuildBackend
-  ( BuildBackend (..)
-  , buildBackendCompilerDescription
+  ( buildBackendCompilerDescription
+  , getBuildBackend
   , projectBuildBackend
   )
 import Distribution.Client.BuildBackend.Operations (BuildBackendOperations (..), BuildBackendResult, buildBackendOperations, projectBuildBackendResultWithoutBuilding)
@@ -275,6 +274,27 @@ establishProjectBaseContext verbosity cliConfig currentCommand = do
     mprojectFile = Setup.flagToMaybe projectConfigProjectFile
     ProjectConfigShared{projectConfigProjectDir, projectConfigProjectFile} = projectConfigShared cliConfig
 
+-- | Select the backend and acquire its compiler description before reading
+-- project conditionals. A context that came from another project context
+-- already has the description for this command.
+selectProjectBuildBackend :: Verbosity -> DistDirLayout -> ProjectConfig -> IO ProjectConfig
+selectProjectBuildBackend verbosity distDirLayout cliConfigWithoutBackend =
+  case flagToMaybe (projectConfigBuildBackendCompilerDescription sharedConfigWithoutBackend) of
+    Just _ -> return cliConfigWithoutBackend
+    Nothing -> do
+      buildBackend <- getBuildBackend
+      compilerDescription <- buildBackendCompilerDescription buildBackend verbosity distDirLayout
+      return
+        cliConfigWithoutBackend
+          { projectConfigShared =
+              sharedConfigWithoutBackend
+                { projectConfigBuildBackend = Setup.Flag buildBackend
+                , projectConfigBuildBackendCompilerDescription = maybe Setup.NoFlag Setup.Flag compilerDescription
+                }
+          }
+  where
+    sharedConfigWithoutBackend = projectConfigShared cliConfigWithoutBackend
+
 -- | Like 'establishProjectBaseContext' but doesn't search for project root.
 establishProjectBaseContextWithRoot
   :: Verbosity
@@ -286,19 +306,7 @@ establishProjectBaseContextWithRoot verbosity cliConfigWithoutBackend projectRoo
   let haddockOutputDir = flagToMaybe (packageConfigHaddockOutputDir (projectConfigLocalPackages cliConfigWithoutBackend))
   let distDirLayout = defaultDistDirLayout projectRoot mdistDirectory haddockOutputDir
 
-  -- The backend's compiler goes into reading the project's config too,
-  -- which evaluates its conditionals against the compiler.
-  buildBackend <- maybe HostBuildBackend ProgramBuildBackend . mfilter (not . null) <$> lookupEnv "CABAL_BUILD_BACKEND"
-  compilerDescription <- buildBackendCompilerDescription buildBackend verbosity distDirLayout
-  let sharedConfigWithoutBackend = projectConfigShared cliConfigWithoutBackend
-      cliConfig =
-        cliConfigWithoutBackend
-          { projectConfigShared =
-              sharedConfigWithoutBackend
-                { projectConfigBuildBackend = Setup.Flag buildBackend
-                , projectConfigBuildBackendCompilerDescription = maybe Setup.NoFlag Setup.Flag compilerDescription
-                }
-          }
+  cliConfig <- selectProjectBuildBackend verbosity distDirLayout cliConfigWithoutBackend
 
   httpTransport <-
     configureTransport
@@ -1630,7 +1638,8 @@ establishDummyProjectBaseContext
   -- ^ The packages to be included in the project
   -> CurrentCommand
   -> IO ProjectBaseContext
-establishDummyProjectBaseContext verbosity projectConfig distDirLayout localPackages currentCommand = do
+establishDummyProjectBaseContext verbosity projectConfigWithoutBackend distDirLayout localPackages currentCommand = do
+  projectConfig <- selectProjectBuildBackend verbosity distDirLayout projectConfigWithoutBackend
   let ProjectConfigBuildOnly
         { projectConfigLogsDir
         } = projectConfigBuildOnly projectConfig

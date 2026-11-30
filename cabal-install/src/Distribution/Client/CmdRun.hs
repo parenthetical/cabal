@@ -19,6 +19,7 @@ import Distribution.Client.Compat.Prelude hiding (toList)
 import Prelude ()
 
 import qualified Data.Set as Set
+import Distribution.Client.BuildBackend (BuildBackend (..))
 import Distribution.Client.CmdErrorMessages
   ( plural
   , renderListCommaAnd
@@ -298,9 +299,10 @@ runAction flags targetAndArgs globalFlags = do
     let dryRun =
           buildSettingDryRun (buildSettings baseCtx)
             || buildSettingOnlyDownload (buildSettings baseCtx)
+        buildBackend = projectBuildBackend (projectConfigShared (projectConfig baseCtx))
         backendExecutable =
           buildBackendExecutable
-            (buildBackendOperations (projectBuildBackend (projectConfigShared (projectConfig baseCtx))))
+            (buildBackendOperations buildBackend)
             verbosity
             buildResult
             (distDirLayout baseCtx)
@@ -341,7 +343,9 @@ runAction flags targetAndArgs globalFlags = do
     if dryRun
       then notice verbosity "Running of executable suppressed by flag(s)"
       else do
-        exePath <- maybe backendExecutable return (movedExePath selectedComponent (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg)
+        exePath <- case buildBackend of
+          HostBuildBackend -> maybe backendExecutable return (movedExePath selectedComponent (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg)
+          ProgramBuildBackend _ -> backendExecutable
         runProgramInvocation
           verbosity
           emptyProgramInvocation
