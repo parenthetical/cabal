@@ -126,7 +126,6 @@ module Distribution.Simple.Setup
   , flagToMaybe
   , flagToList
   , maybeToFlag
-  , BooleanFlag (..)
   , boolOpt
   , boolOpt'
   , trueArg

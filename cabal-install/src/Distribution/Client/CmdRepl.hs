@@ -441,7 +441,7 @@ targetedRepl
         else -- Unfortunately, the best way to do this is to let the normal solver
         -- help us resolve the targets, but that isn't ideal for performance,
         -- especially in the no-project case.
-        withInstallPlan (modifyVerbosityFlags lessVerbose verbosity) baseCtx' $ \elaboratedPlan sharedConfig -> do
+        withInstallPlan (modifyVerbosityFlags lessVerbose verbosity) baseCtx' $ \_ elaboratedPlan sharedConfig -> do
           -- targets should be non-empty map, but there's no NonEmptyMap yet.
           targets <- validatedTargets' (projectConfigShared (projectConfig ctx)) (pkgConfigCompiler sharedConfig) elaboratedPlan targetSelectors
 
@@ -463,7 +463,7 @@ targetedRepl
     -- replicating the second half of 'runProjectPreBuildPhase' by hand
     -- here.
     (buildCtx, compiler, platform, replOpts', targets) <- withInstallPlan verbosity baseCtx'' $
-      \elaboratedPlan elaboratedShared' -> do
+      \componentPlan elaboratedPlan elaboratedShared' -> do
         let ProjectBaseContext{..} = baseCtx''
 
         -- Recalculate with updated project.
@@ -502,6 +502,7 @@ targetedRepl
           buildCtx =
             ProjectBuildContext
               { elaboratedPlanOriginal = elaboratedPlan
+              , componentPlan
               , elaboratedPlanToExecute = elaboratedPlan''
               , elaboratedShared = elaboratedShared'
               , pkgsBuildStatus

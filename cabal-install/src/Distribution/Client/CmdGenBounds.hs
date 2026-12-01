@@ -92,7 +92,7 @@ genBoundsAction flags targetStrings globalFlags =
     let ProjectBaseContext{distDirLayout, cabalDirLayout, projectConfig, localPackages} = baseCtx
 
     -- Step 1: Create the install plan for the project.
-    (_, elaboratedPlan, _, _, _) <-
+    (_, elaboratedPlan, _, _, _, _) <-
       rebuildInstallPlan
         verbosity
         distDirLayout
@@ -207,7 +207,7 @@ getBoundsForComponent tgt pkg pkgVersionMap =
     boundsResult = GenBoundsResult (packageId pkg) tgt
 
 buildInfoForTarget :: PackageDescription -> ComponentTarget -> BuildInfo
-buildInfoForTarget pd (ComponentTarget cname _) = componentBuildInfo $ getComponent pd cname
+buildInfoForTarget pd (ComponentTarget cname _) = componentBuildInfo $ getComponent (packageComponents pd) cname
 
 -- | This defines what a 'TargetSelector' means for the @gen-bounds@ command.
 -- Copy of selectPackageTargets from CmdBuild.hs

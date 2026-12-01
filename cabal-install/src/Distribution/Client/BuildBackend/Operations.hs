@@ -30,13 +30,14 @@ import Distribution.Client.ProjectBuilding.BuildBackend
   )
 import Distribution.Client.ProjectBuilding.Types (BuildOutcomes, BuildStatus (..), BuildStatusMap)
 import Distribution.Client.ProjectConfig.Types (BuildTimeSettings (..), ProjectConfig)
-import Distribution.Client.ProjectPlanning (binDirectoryFor, projectInstallDirTemplates)
+import Distribution.Client.ProjectPlanning (ComponentPlan, binDirectoryFor, projectInstallDirTemplates)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
 import Distribution.Package (UnitId)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.BuildPaths (exeExtension, stubName)
 import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.Utils (dieWithException)
+import Distribution.Types.ComponentNameOf (mkComponentNameOf)
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
 import qualified Data.Map as Map
@@ -72,6 +73,7 @@ data BuildBackendOperations = BuildBackendOperations
       -> ProjectConfig
       -> DistDirLayout
       -> StoreDirLayout
+      -> ComponentPlan
       -> ElaboratedInstallPlan
       -> ElaboratedSharedConfig
       -> BuildStatusMap
@@ -114,7 +116,7 @@ hostBuildBackend :: BuildBackendOperations
 hostBuildBackend =
   BuildBackendOperations
     { buildBackendStatus = rebuildTargetsDryRun
-    , buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings ->
+    , buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout _ plan shared buildStatus buildSettings ->
         (,HostBuildBackendResult)
           <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings
     , buildBackendEnvironment = \_ _ _ _ _ _ _ -> return noBuildBackendEnvironment
@@ -128,10 +130,12 @@ hostBuildBackend =
 -- suite's name.
 buildBackendExecutableName :: ElaboratedConfiguredPackage -> UnqualComponentName -> FilePath
 buildBackendExecutableName elab component =
-  case find ((== component) . PD.testName) (PD.testSuites (elabPkgDescription elab)) of
+  case Map.lookup testSuiteName (PD.testSuites (PD.packageComponents (elabPkgDescription elab))) of
     Just suite
-      | PD.TestSuiteLibV09{} <- PD.testInterface suite -> stubName suite
+      | PD.TestSuiteLibV09{} <- PD.testInterface suite -> stubName testSuiteName
     _ -> unUnqualComponentName component
+  where
+    testSuiteName = mkComponentNameOf (unUnqualComponentName component)
 
 -- | The program that CABAL_BUILD_BACKEND names. See
 -- "Distribution.Client.ProjectBuilding.BuildBackend". cabal doesn't
@@ -142,13 +146,13 @@ programBuildBackend backend = operations
     operations =
       BuildBackendOperations
         { buildBackendStatus = \_ _ _ _ plan -> return (Map.fromList (map planUnitStatus (InstallPlan.toList plan)))
-        , buildBackendBuild = \verbosity projectConfig distDirLayout _ plan shared _ buildSettings -> do
+        , buildBackendBuild = \verbosity projectConfig distDirLayout _ componentPlan plan shared _ buildSettings -> do
             installDirTemplates <- projectInstallDirTemplates projectConfig
             let result = ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout)
             if buildSettingOnlyDownload buildSettings
               then return (Map.empty, result)
               else do
-                buildUnitsWithBackend verbosity distDirLayout backend plan shared
+                buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
                 outcomes <-
                   runBuildBackendTargets
                     verbosity

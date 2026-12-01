@@ -119,11 +119,17 @@ import Distribution.Simple.Setup
 import Distribution.Simple.Utils (cabalVersion, ordNub)
 import Distribution.Solver.Types.ComponentDeps (ComponentDeps)
 import qualified Distribution.Solver.Types.ComponentDeps as CD
+import Distribution.Solver.Types.ComponentPlan
+  ( NotPerComponentBuildType (..)
+  , NotPerComponentReason (..)
+  , whyNotPerComponent
+  )
 import Distribution.Solver.Types.OptionalStanza
 import Distribution.System
 import Distribution.Types.ComponentRequestedSpec
 import qualified Distribution.Types.LocalBuildConfig as LBC
 import Distribution.Types.PackageDescription (PackageDescription (..))
+import Distribution.Types.PackageHeader (PackageHeader (..))
 import Distribution.Types.PkgconfigVersion
 import Distribution.Utils.Path (getSymbolicPath)
 import Distribution.Version
@@ -526,7 +532,7 @@ elabRequiresRegistration elab =
       -- target actually depends on lib:cpphs.
       build_target
         || ( elabBuildStyle elab == BuildAndInstall
-              && Cabal.hasPublicLib (elabPkgDescription elab)
+              && Cabal.hasPublicLib (Cabal.packageComponents (elabPkgDescription elab))
            )
         -- the next sub-condition below is currently redundant
         -- (see discussion in #5604 for more details), but it's
@@ -550,7 +556,7 @@ elabRequiresRegistration elab =
         else -- Empty build targets mean we build /everything/;
         -- that means we have to look more carefully to see
         -- if there is anything to register
-          Cabal.hasLibs (elabPkgDescription elab)
+          Cabal.hasLibs (Cabal.packageComponents (elabPkgDescription elab))
     -- NB: this means we DO NOT reregister if you just built a
     -- single file
     is_lib_target (ComponentTarget cn WholeComponent) = is_lib cn
@@ -589,7 +595,7 @@ dataDirEnvVarForPackage distDirLayout pkg =
     BuildAndInstall -> Nothing
     BuildInplaceOnly{} ->
       Just
-        ( pkgPathEnvVar (elabPkgDescription pkg) "datadir"
+        ( pkgPathEnvVar (packageHeader (elabPkgDescription pkg)) "datadir"
         , Just dataDirPath
         )
   where
@@ -604,7 +610,7 @@ dataDirEnvVarForPackage distDirLayout pkg =
         "calling dataDirEnvVarForPackage on a not-downloaded repo is an error"
     unpackedPath =
       distUnpackedSrcDirectory distDirLayout $ elabPkgSourceId pkg
-    rawDataDir = getSymbolicPath $ dataDir (elabPkgDescription pkg)
+    rawDataDir = getSymbolicPath $ dataDir (packageHeader (elabPkgDescription pkg))
     pkgDir = srcPath (elabPkgSourceLocation pkg)
     dataDirPath
       | null rawDataDir =
@@ -888,45 +894,6 @@ data ElaboratedPackage = ElaboratedPackage
 
 instance Binary ElaboratedPackage
 instance Structured ElaboratedPackage
-
--- | Why did we fall-back to a per-package build, instead of using
--- a per-component build?
-data NotPerComponentReason
-  = -- | The build-type does not support per-component builds.
-    CuzBuildType !NotPerComponentBuildType
-  | -- | The Cabal spec version is too old for per-component builds.
-    CuzCabalSpecVersion
-  | -- | There are no buildable components, so we fall-back to a per-package
-    -- build for error-reporting purposes.
-    CuzNoBuildableComponents
-  | -- | The user passed @--disable-per-component@.
-    CuzDisablePerComponent
-  deriving (Eq, Show, Generic)
-
-data NotPerComponentBuildType
-  = CuzConfigureBuildType
-  | CuzCustomBuildType
-  | CuzHooksBuildType
-  deriving (Eq, Show, Generic)
-
-instance Binary NotPerComponentBuildType
-instance Structured NotPerComponentBuildType
-
-instance Binary NotPerComponentReason
-instance Structured NotPerComponentReason
-
--- | Display the reason we had to fall-back to a per-package build instead
--- of a per-component build.
-whyNotPerComponent :: NotPerComponentReason -> String
-whyNotPerComponent = \case
-  CuzBuildType bt ->
-    "build-type is " ++ case bt of
-      CuzConfigureBuildType -> "Configure"
-      CuzCustomBuildType -> "Custom"
-      CuzHooksBuildType -> "Hooks"
-  CuzCabalSpecVersion -> "cabal-version is less than 1.8"
-  CuzNoBuildableComponents -> "there are no buildable components"
-  CuzDisablePerComponent -> "you passed --disable-per-component"
 
 -- | See 'elabOrderDependencies'.  This gives the unflattened version,
 -- which can be useful in some circumstances.

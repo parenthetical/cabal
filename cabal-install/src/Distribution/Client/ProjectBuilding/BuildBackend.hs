@@ -75,6 +75,7 @@ import Distribution.Simple.Errors (CabalException (RawSystemStdout))
 import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
 import Distribution.Simple.Setup (ConfigFlags (..))
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
+import Distribution.Solver.Types.ComponentPlan (ComponentPlan)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.System (Platform)
 import Distribution.Types.PkgconfigName (PkgconfigName)
@@ -96,17 +97,19 @@ buildUnitsWithBackend
   -> DistDirLayout
   -> FilePath
   -- ^ The build backend.
+  -> ComponentPlan
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> IO ()
-buildUnitsWithBackend verbosity distDirLayout backend plan shared
+buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
   | null resultUnits = return ()
   | otherwise = do
       createDirectoryIfMissingVerbose verbosity True (takeDirectory (distBuildBackendResultLink distDirLayout))
       let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
           request =
             BuildUnitsRequest
-              { buildUnitsPlan = requestPlan
+              { buildUnitsComponentPlan = componentPlan
+              , buildUnitsPlan = requestPlan
               , buildUnitsSharedConfig = requestShared
               , buildUnitsResultUnits = resultUnits
               , buildUnitsResultLink = distBuildBackendResultLink distDirLayout
@@ -276,9 +279,11 @@ buildBackendProgramChoices projectConfig =
     shared = projectConfigShared projectConfig
 
 -- | What cabal writes to the standard input of @PROGRAM build-units@: the
--- plan, the units to build, and the link that keeps the build's result.
+-- component graph, the elaborated plan, the units to build, and the link that
+-- keeps the build's result.
 data BuildUnitsRequest = BuildUnitsRequest
-  { buildUnitsPlan :: ElaboratedInstallPlan
+  { buildUnitsComponentPlan :: ComponentPlan
+  , buildUnitsPlan :: ElaboratedInstallPlan
   , buildUnitsSharedConfig :: ElaboratedSharedConfig
   , buildUnitsResultUnits :: [UnitId]
   , buildUnitsResultLink :: FilePath

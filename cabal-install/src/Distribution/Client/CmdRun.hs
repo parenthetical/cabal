@@ -18,6 +18,10 @@ module Distribution.Client.CmdRun
 import Distribution.Client.Compat.Prelude hiding (toList)
 import Prelude ()
 
+import qualified Data.Map as Map
+
+import Distribution.Types.ComponentNameOf
+
 import qualified Data.Set as Set
 import Distribution.Client.BuildBackend (BuildBackend (..))
 import Distribution.Client.CmdErrorMessages
@@ -80,7 +84,7 @@ import Distribution.Client.Utils
   , occursOnlyOrBefore
   )
 
-import Distribution.Simple.BuildToolDepends
+import Distribution.PackageDescription.BuildToolDepends
   ( getAllInternalToolDependencies
   )
 import Distribution.Simple.Command
@@ -112,10 +116,10 @@ import Distribution.Types.ComponentName
   )
 import qualified Distribution.Types.Executable as PD
   ( buildInfo
-  , exeName
   )
+import qualified Distribution.Types.PackageComponents as PD (PackageComponents (executables))
 import qualified Distribution.Types.PackageDescription as PD
-  ( executables
+  ( packageComponents
   )
 import Distribution.Types.UnitId
   ( UnitId
@@ -321,11 +325,11 @@ runAction flags targetAndArgs globalFlags = do
       internalToolDepsOfThisExe
         | ElabPackage{} <- elabPkgOrComp pkg
         , let pkg_descr = elabPkgDescription pkg
-        , thisExe : _ <- filter ((== exeName) . unUnqualComponentName . PD.exeName) $ PD.executables pkg_descr
+        , Just thisExe <- Map.lookup (ComponentNameOf selectedComponent) $ PD.executables (PD.packageComponents pkg_descr)
         , let thisExeBI = PD.buildInfo thisExe =
             [ binDirectoryFor (distDirLayout baseCtx) (Just (cabalStoreDirLayout (cabalDirLayout baseCtx))) (elaboratedShared buildCtx) pkg depExeNm
             | depExe <- getAllInternalToolDependencies pkg_descr thisExeBI
-            , let depExeNm = unUnqualComponentName depExe
+            , let depExeNm = unComponentNameOf depExe
             ]
         | otherwise =
             []
@@ -346,7 +350,7 @@ runAction flags targetAndArgs globalFlags = do
       then notice verbosity "Running of executable suppressed by flag(s)"
       else do
         exePath <- case buildBackend of
-          HostBuildBackend -> maybe backendExecutable return (movedExePath selectedComponent (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg)
+          HostBuildBackend -> maybe backendExecutable return (movedExePath (ComponentNameOf selectedComponent) (distDirLayout baseCtx) (elaboratedShared buildCtx) pkg)
           ProgramBuildBackend _ -> backendExecutable
         runProgramInvocation
           verbosity
@@ -445,9 +449,9 @@ handleShebang script args =
 singleExeOrElse :: IO (UnitId, UnqualComponentName) -> TargetsMap -> IO (UnitId, UnqualComponentName)
 singleExeOrElse action targetsMap =
   case Set.toList . distinctTargetComponents $ targetsMap of
-    [(unitId, CExeName component)] -> return (unitId, component)
-    [(unitId, CTestName component)] -> return (unitId, component)
-    [(unitId, CBenchName component)] -> return (unitId, component)
+    [(unitId, CExeName component)] -> return (unitId, componentNameOfUnqual component)
+    [(unitId, CTestName component)] -> return (unitId, componentNameOfUnqual component)
+    [(unitId, CBenchName component)] -> return (unitId, componentNameOfUnqual component)
     _ -> action
 
 -- | Filter the 'ElaboratedInstallPlan' keeping only the

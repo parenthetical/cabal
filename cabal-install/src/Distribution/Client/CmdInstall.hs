@@ -25,6 +25,7 @@ import Distribution.Client.BuildBackend
   , configureBuildBackendCompiler
   , getBuildBackend
   )
+import Distribution.Types.ComponentNameOf
 import Distribution.Client.CmdErrorMessages
 import Distribution.Client.CmdSdist
 import Distribution.Client.ProjectOrchestration
@@ -206,10 +207,6 @@ import Distribution.Types.PackageId
 import Distribution.Types.UnitId
   ( UnitId
   )
-import Distribution.Types.UnqualComponentName
-  ( UnqualComponentName
-  , unUnqualComponentName
-  )
 import Distribution.Types.Version
   ( Version
   , nullVersion
@@ -287,9 +284,9 @@ data InstallExe = InstallExe
   , installDir :: FilePath
   , mkSourceBinDir :: UnitId -> FilePath
   -- ^ A function to get an UnitId's store directory.
-  , mkExeName :: UnqualComponentName -> FilePath
+  , mkExeName :: ExecutableName -> FilePath
   -- ^ A function to get an exe's filename.
-  , mkFinalExeName :: UnqualComponentName -> FilePath
+  , mkFinalExeName :: ExecutableName -> FilePath
   -- ^ A function to get an exe's final possibly different to the name in the
   -- store.
   , installBuildBackend :: BuildBackend
@@ -782,7 +779,7 @@ getSpecsAndTargetSelectors
   -> Maybe ComponentKindFilter
   -> IO ([PackageSpecifier UnresolvedSourcePackage], [TargetSelector])
 getSpecsAndTargetSelectors verbosity reducedVerbosity sourcePkgDb targetSelectors distDirLayout baseCtx targetFilter =
-  withInstallPlan reducedVerbosity baseCtx $ \elaboratedPlan _ -> do
+  withInstallPlan reducedVerbosity baseCtx $ \_ elaboratedPlan _ -> do
     -- Split into known targets and hackage packages.
     (targetsMap, hackageNames) <-
       partitionToKnownTargetsAndHackagePackages
@@ -952,11 +949,11 @@ prepareExeInstall
           ProgramBuildBackend _ -> \unit ->
             distBuildBackendResultLink (distDirLayout baseCtx) </> prettyShow unit </> "bin"
 
-        mkExeName :: UnqualComponentName -> FilePath
-        mkExeName exe = unUnqualComponentName exe <.> exeExtension platform
+        mkExeName :: ExecutableName -> FilePath
+        mkExeName exe = unComponentNameOf exe <.> exeExtension platform
 
-        mkFinalExeName :: UnqualComponentName -> FilePath
-        mkFinalExeName exe = prefix <> unUnqualComponentName exe <> suffix <.> exeExtension platform
+        mkFinalExeName :: ExecutableName -> FilePath
+        mkFinalExeName exe = prefix <> unComponentNameOf exe <> suffix <.> exeExtension platform
         installdirUnknown =
           "installdir is not defined. Set it in your cabal config file "
             ++ "or use --installdir=<path>. Using default installdir: "
@@ -1144,7 +1141,7 @@ ignoreProgramAffixes configFlags =
 
 -- | Prepares a record containing the information needed to either symlink or
 -- copy an executable.
-symlink :: OverwritePolicy -> InstallExe -> UnitId -> UnqualComponentName -> Symlink
+symlink :: OverwritePolicy -> InstallExe -> UnitId -> ExecutableName -> Symlink
 symlink
   overwritePolicy
   InstallExe{installDir, mkSourceBinDir, mkExeName, mkFinalExeName}
@@ -1157,7 +1154,7 @@ symlink
       (mkFinalExeName exe)
       (mkExeName exe)
 
-exeMaybe :: ComponentTarget -> Maybe UnqualComponentName
+exeMaybe :: ComponentTarget -> Maybe ExecutableName
 exeMaybe (ComponentTarget (CExeName exe) _) = Just exe
 exeMaybe _ = Nothing
 

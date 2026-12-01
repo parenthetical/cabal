@@ -138,7 +138,7 @@ freezeAction flags extraArgs globalFlags = do
     } <-
     establishProjectBaseContext verbosity cliConfig OtherCommand
 
-  (_, elaboratedPlan, _, totalIndexState, activeRepos) <-
+  (_, elaboratedPlan, _, _, totalIndexState, activeRepos) <-
     rebuildInstallPlan
       verbosity
       distDirLayout

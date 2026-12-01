@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveGeneric #-}
+
 module Distribution.Types.AnnotatedId
   ( AnnotatedId (..)
   ) where
@@ -19,7 +21,10 @@ data AnnotatedId id = AnnotatedId
   , ann_cname :: ComponentName
   , ann_id :: id
   }
-  deriving (Show, Functor)
+  deriving (Show, Functor, Generic)
+
+instance Binary id => Binary (AnnotatedId id)
+instance Structured id => Structured (AnnotatedId id)
 
 instance Eq id => Eq (AnnotatedId id) where
   x == y = ann_id x == ann_id y

@@ -6,7 +6,8 @@
 -- Maintainer  :  cabal-devel@haskell.org
 -- Portability :  portable
 --
--- The list of packages available to pkg-config.
+-- The packages available to pkg-config. Reading them from pkg-config is
+-- "Distribution.Client.PkgConfigDb" in cabal-install.
 module Distribution.Solver.Types.PkgConfigDb
     ( PkgConfigDb (..)
     , pkgConfigDbFromList
@@ -17,9 +18,9 @@ module Distribution.Solver.Types.PkgConfigDb
 import Distribution.Solver.Compat.Prelude
 import Prelude ()
 
-import qualified Data.Map as M
+import qualified Data.Map                 as M
 
-import Distribution.Package (PkgconfigName, mkPkgconfigName)
+import Distribution.Package                     (PkgconfigName, mkPkgconfigName)
 import Distribution.Parsec
 import Distribution.Types.PkgconfigVersion
 import Distribution.Types.PkgconfigVersionRange

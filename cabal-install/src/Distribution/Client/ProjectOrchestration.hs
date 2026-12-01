@@ -185,6 +185,7 @@ import Distribution.Types.UnqualComponentName
 import Distribution.PackageDescription.Configuration
 import Distribution.Solver.Types.OptionalStanza
 import Distribution.Types.Component
+import Distribution.Types.PackageDescription (PackageDescription (packageComponents))
 
 import Control.Exception (assert)
 import qualified Data.List.NonEmpty as NE
@@ -371,6 +372,9 @@ data ProjectBuildContext = ProjectBuildContext
   -- ^ This is the improved plan, before we select a plan subset based on
   -- the build targets, and before we do the dry-run. So this contains
   -- all packages in the project.
+  , componentPlan :: ComponentPlan
+  -- ^ The components and their dependencies before elaboration adds paths
+  -- and hashed unit ids.
   , elaboratedPlanToExecute :: ElaboratedInstallPlan
   -- ^ This is the 'elaboratedPlanOriginal' after we select a plan subset
   -- and do the dry-run phase to find out what is up-to or out-of date.
@@ -392,7 +396,7 @@ data ProjectBuildContext = ProjectBuildContext
 withInstallPlan
   :: Verbosity
   -> ProjectBaseContext
-  -> (ElaboratedInstallPlan -> ElaboratedSharedConfig -> IO a)
+  -> (ComponentPlan -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> IO a)
   -> IO a
 withInstallPlan
   verbosity
@@ -408,7 +412,7 @@ withInstallPlan
     -- everything in the project. This is independent of any specific targets
     -- the user has asked for.
     --
-    (elaboratedPlan, _, elaboratedShared, _, _) <-
+    (_, elaboratedPlan, componentPlan, elaboratedShared, _, _) <-
       rebuildInstallPlan
         verbosity
         distDirLayout
@@ -416,7 +420,7 @@ withInstallPlan
         projectConfig
         localPackages
         installedPackages
-    action elaboratedPlan elaboratedShared
+    action componentPlan elaboratedPlan elaboratedShared
 
 runProjectPreBuildPhase
   :: Verbosity
@@ -437,7 +441,7 @@ runProjectPreBuildPhase
     -- everything in the project. This is independent of any specific targets
     -- the user has asked for.
     --
-    (elaboratedPlan, _, elaboratedShared, _, _) <-
+    (_, elaboratedPlan, componentPlan, elaboratedShared, _, _) <-
       rebuildInstallPlan
         verbosity
         distDirLayout
@@ -477,6 +481,7 @@ runProjectPreBuildPhase
     return
       ProjectBuildContext
         { elaboratedPlanOriginal = elaboratedPlan
+        , componentPlan
         , elaboratedPlanToExecute = elaboratedPlan''
         , elaboratedShared
         , pkgsBuildStatus
@@ -516,6 +521,7 @@ runProjectBuildPhaseWithResult
         projectConfig
         distDirLayout
         (cabalStoreDirLayout cabalDirLayout)
+        componentPlan
         elaboratedPlanToExecute
         elaboratedShared
         pkgsBuildStatus
@@ -939,7 +945,7 @@ availableTargetIndexes installPlan = AvailableTargetIndexes{..}
         | InstallPlan.Configured pkg <- InstallPlan.toList installPlan
         , case elabPkgOrComp pkg of
             ElabComponent _ -> False
-            ElabPackage _ -> null (pkgComponents (elabPkgDescription pkg))
+            ElabPackage _ -> null (pkgComponents (packageComponents (elabPkgDescription pkg)))
         ]
 
 -- | Create available target indexes from source packages.
@@ -957,7 +963,7 @@ availableTargetIndexesFromSourcePackages pkgSpecifiers = AvailableTargetIndexes{
         concat
           [ [ ((pkgId, cname), [makeAvailableTarget pkgId cname])
             | let pkgId = packageId pkg
-            , cname <- map componentName (pkgComponents $ flattenPackageDescription (srcpkgDescription pkg))
+            , cname <- map componentName (pkgComponents $ packageComponents (flattenPackageDescription (srcpkgDescription pkg)))
             ]
           | SpecificSourcePackage pkg <- pkgSpecifiers
           ]
@@ -986,7 +992,7 @@ availableTargetIndexesFromSourcePackages pkgSpecifiers = AvailableTargetIndexes{
       Map.fromList
         [ (packageId pkg, [])
         | SpecificSourcePackage pkg <- pkgSpecifiers
-        , null (pkgComponents (flattenPackageDescription (srcpkgDescription pkg)))
+        , null (pkgComponents (packageComponents (flattenPackageDescription (srcpkgDescription pkg))))
         ]
 
     availableTargetsByPackageName

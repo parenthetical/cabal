@@ -258,7 +258,7 @@ buildExtraSources
         case targetComponent targetInfo of
           -- For libraries, we compile extra objects in the four ways: vanilla, shared, profiled and profiled shared.
           -- We suffix shared objects with `.dyn_o`, profiled ones with `.p_o` and profiled shared ones with `.p_dyn_o`.
-          CLib _lib
+          CLib _ _lib
             -- Unless for repl, in which case we only need the vanilla way
             | BuildRepl _ <- buildingWhat ->
                 compileIfNeeded vanillaSrcOpts
@@ -269,7 +269,7 @@ buildExtraSources
                     DynWay -> compileIfNeeded sharedSrcOpts{ghcOptObjSuffix = toFlag "dyn_o"}
                     ProfWay -> compileIfNeeded profSrcOpts{ghcOptObjSuffix = toFlag "p_o"}
                     ProfDynWay -> compileIfNeeded profSharedSrcOpts{ghcOptObjSuffix = toFlag "p_dyn_o"}
-          CFLib flib ->
+          CFLib _ flib ->
             case neededFLibWay (withDynFLib flib) of
               StaticWay -> compileIfNeeded vanillaSrcOpts
               DynWay -> compileIfNeeded sharedSrcOpts
