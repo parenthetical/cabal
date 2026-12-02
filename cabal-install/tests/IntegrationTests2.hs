@@ -2223,7 +2223,7 @@ planProject testdir cliConfig = do
                 ) <-
     configureProject testdir cliConfig
 
-  (elaboratedPlan, _, elaboratedShared, _, _) <-
+  (_, elaboratedPlan, _, elaboratedShared, _, _) <-
     rebuildInstallPlan
       testVerbosity
       distDirLayout

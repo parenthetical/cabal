@@ -96,8 +96,8 @@ import System.Semaphore (SemaphoreIdentifier)
 
 import Distribution.Client.Errors
 import Distribution.Simple.Flag (fromFlagOrDefault)
-import Distribution.Types.ComponentNameOf (componentNameOfUnqual)
 import Distribution.Types.ComponentName (ComponentName (..))
+import Distribution.Types.ComponentNameOf (componentNameOfUnqual)
 import Distribution.Types.UnqualComponentName (UnqualComponentName)
 
 import Distribution.Client.ProjectBuilding.PackageFileMonitor

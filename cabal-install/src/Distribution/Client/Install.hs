@@ -132,11 +132,12 @@ import Distribution.Solver.Types.ConstraintSource
 import Distribution.Solver.Types.LabeledPackageConstraint
 import Distribution.Solver.Types.OptionalStanza
 import qualified Distribution.Solver.Types.PackageIndex as SourcePackageIndex
-import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb)
+import Distribution.Solver.Types.PkgConfigDb
+  ( PkgConfigDb
+  )
 import Distribution.Solver.Types.Settings
 import Distribution.Solver.Types.SourcePackage as SourcePackage
 
-import Distribution.Client.PkgConfigDb (readPkgConfigDb)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.Utils
   ( MergeResult (..)

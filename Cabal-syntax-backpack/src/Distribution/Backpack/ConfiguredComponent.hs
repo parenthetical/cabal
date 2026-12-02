@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveGeneric #-}
+
 -- | Configuring components: resolving a component's @build-depends@,
 -- @build-tool-depends@ and @mixins@ against the components it may use.
 -- Pure; the parts that compute hashed 'ComponentId's live in @Cabal@.
@@ -59,7 +61,10 @@ data ConfiguredComponent = ConfiguredComponent
   -- mix-in linked yet; component configuration only looks at
   -- 'ComponentId's.
   }
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
+
+instance Binary ConfiguredComponent
+instance Structured ConfiguredComponent
 
 -- | Uniquely identifies a configured component.
 cc_cid :: ConfiguredComponent -> ComponentId

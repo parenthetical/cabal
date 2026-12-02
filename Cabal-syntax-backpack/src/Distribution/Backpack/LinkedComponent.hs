@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE TypeFamilies #-}
 
 -- | See <https://github.com/ezyang/ghc-proposals/blob/backpack/proposals/0000-backpack.rst>
@@ -68,7 +69,10 @@ data LinkedComponent = LinkedComponent
   -- ^ The module shape computed by mix-in linking.  This is
   -- newly computed from 'ConfiguredComponent'
   }
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
+
+instance Binary LinkedComponent
+instance Structured LinkedComponent
 
 -- | Uniquely identifies a 'LinkedComponent'.  Corresponds to
 -- 'cc_cid'.

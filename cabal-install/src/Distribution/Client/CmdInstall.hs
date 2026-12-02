@@ -779,7 +779,7 @@ getSpecsAndTargetSelectors
   -> Maybe ComponentKindFilter
   -> IO ([PackageSpecifier UnresolvedSourcePackage], [TargetSelector])
 getSpecsAndTargetSelectors verbosity reducedVerbosity sourcePkgDb targetSelectors distDirLayout baseCtx targetFilter =
-  withInstallPlan reducedVerbosity baseCtx $ \elaboratedPlan _ -> do
+  withInstallPlan reducedVerbosity baseCtx $ \_ elaboratedPlan _ -> do
     -- Split into known targets and hackage packages.
     (targetsMap, hackageNames) <-
       partitionToKnownTargetsAndHackagePackages

@@ -34,7 +34,8 @@
 -- some sanity condition on the graph structure).
 module Distribution.Client.ProjectPlanning
   ( -- * Types for the elaborated install plan
-    ElaboratedInstallPlan
+    ComponentPlan
+  , ElaboratedInstallPlan
   , ElaboratedConfiguredPackage (..)
   , ElaboratedPlanPackage
   , ElaboratedSharedConfig (..)
@@ -589,11 +590,12 @@ rebuildInstallPlan
   -> IO
       ( ElaboratedInstallPlan -- with store packages
       , ElaboratedInstallPlan -- with source packages
+      , ComponentPlan
       , ElaboratedSharedConfig
       , IndexUtils.TotalIndexState
       , IndexUtils.ActiveRepos
       )
-  -- ^ @(improvedPlan, elaboratedPlan, _, _, _)@
+  -- ^ @(improvedPlan, elaboratedPlan, componentPlan, _, _, _)@
 rebuildInstallPlan
   verbosity
   distDirLayout@DistDirLayout
@@ -616,7 +618,7 @@ rebuildInstallPlan
         (projectConfigMonitored, localPackages, progsearchpath)
         $ do
           -- And so is the elaborated plan that the improved plan based on
-          (elaboratedPlan, elaboratedShared, totalIndexState, activeRepos) <-
+          (elaboratedPlan, componentPlan, elaboratedShared, totalIndexState, activeRepos) <-
             rerunIfChanged
               verbosity
               fileMonitorElaboratedPlan
@@ -634,6 +636,7 @@ rebuildInstallPlan
                     localPackages
                     (fromMaybe mempty mbInstalledPackages)
                 ( elaboratedPlan
+                  , componentPlan
                   , elaboratedShared
                   ) <-
                   phaseElaboratePlan
@@ -643,14 +646,14 @@ rebuildInstallPlan
                     localPackages
 
                 phaseMaintainPlanOutputs elaboratedPlan elaboratedShared
-                return (elaboratedPlan, elaboratedShared, totalIndexState, activeRepos)
+                return (elaboratedPlan, componentPlan, elaboratedShared, totalIndexState, activeRepos)
 
           -- The improved plan changes each time we install something, whereas
           -- the underlying elaborated plan only changes when input config
           -- changes, so it's worth caching them separately.
           improvedPlan <- phaseImprovePlan elaboratedPlan elaboratedShared
 
-          return (improvedPlan, elaboratedPlan, elaboratedShared, totalIndexState, activeRepos)
+          return (improvedPlan, elaboratedPlan, componentPlan, elaboratedShared, totalIndexState, activeRepos)
     where
       fileMonitorSolverPlan = newFileMonitorInCacheDir "solver-plan"
       fileMonitorSourceHashes = newFileMonitorInCacheDir "source-hashes"
@@ -803,6 +806,7 @@ rebuildInstallPlan
         -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
         -> Rebuild
             ( ElaboratedInstallPlan
+            , ComponentPlan
             , ElaboratedSharedConfig
             )
       phaseElaboratePlan
@@ -828,7 +832,7 @@ rebuildInstallPlan
             liftIO $ configureAllKnownPrograms verbosity (toolchainProgramDb toolchain)
           let configuredToolchain =
                 toolchain{toolchainProgramDb = configuredCompilerProgDb}
-          (instantiatedPlan, elaboratedShared) <-
+          (instantiatedPlan, componentPlan, elaboratedShared) <-
             liftIO . runLogProgress verbosity $
               elaborateProjectPlan
                 verbosity
@@ -840,7 +844,7 @@ rebuildInstallPlan
                 solverPlan
                 localPackages
           liftIO $ debugNoWrap verbosity (showElaboratedInstallPlan instantiatedPlan)
-          return (instantiatedPlan, elaboratedShared)
+          return (instantiatedPlan, componentPlan, elaboratedShared)
           where
             withRepoCtx :: (RepoContext -> IO a) -> IO a
             withRepoCtx =
@@ -964,7 +968,7 @@ elaborateProjectPlan
   -> ProjectConfig
   -> SolverInstallPlan
   -> [PackageSpecifier (SourcePackage (PackageLocation loc))]
-  -> LogProgress (ElaboratedInstallPlan, ElaboratedSharedConfig)
+  -> LogProgress (ElaboratedInstallPlan, ComponentPlan, ElaboratedSharedConfig)
 elaborateProjectPlan
   verbosity
   distDirLayout
@@ -979,7 +983,7 @@ elaborateProjectPlan
     }
   solverPlan
   localPackages = do
-    (elaboratedPlan, elaboratedShared) <-
+    (elaboratedPlan, componentPlan, elaboratedShared) <-
       elaborateInstallPlan
         verbosity
         distDirLayout
@@ -992,7 +996,7 @@ elaborateProjectPlan
         projectConfigAllPackages
         projectConfigLocalPackages
         (getMapMappend projectConfigSpecificPackage)
-    return (elaboratedPlan, elaboratedShared)
+    return (elaboratedPlan, componentPlan, elaboratedShared)
 
 -- | If a 'PackageSpecifier' refers to a single package, return Just that
 -- package.
@@ -1626,7 +1630,7 @@ elaborateInstallPlan
   -> PackageConfig
   -> PackageConfig
   -> Map PackageName PackageConfig
-  -> LogProgress (ElaboratedInstallPlan, ElaboratedSharedConfig)
+  -> LogProgress (ElaboratedInstallPlan, ComponentPlan, ElaboratedSharedConfig)
 elaborateInstallPlan
   verbosity
   distDirLayout
@@ -1672,6 +1676,7 @@ elaborateInstallPlan
     -- instantiations of libraries with holes.
     return
       ( elaboratePlanInstantiations thePlan x
+      , thePlan
       , elaboratedSharedConfig
       )
     where
@@ -1973,7 +1978,6 @@ elaborateInstallPlan
                 -- 6. Construct the updated local maps
                 let cid_map' = Map.insert (cc_cid cc_plan) cid cid_map
                     exe_map' = maybe exe_map (\dir -> Map.insert cid dir exe_map) (inplace_bin_dir elab2)
-
                 return ((cid_map', exe_map'), elab2)
             where
               compLinkedLibDependencies = error "buildComponent: compLinkedLibDependencies"
@@ -2774,8 +2778,8 @@ closedUnitId (IndefFullUnitId cid insts) = mkDefUnitId cid (fmap closedModule in
 -- instantiation of such a library, one per 'PlanInstantiation' node of the
 -- component plan, which decided which instantiations there are. Each is the
 -- indefinite library's unit, with elaboration's names for what fills its
--- holes and what it includes, its unit id, and build
--- style: if any module filling its holes is built inplace, so is it, since
+-- holes and what it includes, its unit id and build style: if any module
+-- filling its holes is built inplace, so is it, since
 -- it depends on something in the inplace store.
 --
 -- It also names, with 'closedUnitId', the instantiated units that each

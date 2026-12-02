@@ -188,6 +188,21 @@ data PlannedPackage = PlannedPackage
   }
   deriving (Eq, Show, Generic)
 
+instance Binary PlanNodeKey
+instance Structured PlanNodeKey
+
+instance Binary ComponentPlanNode
+instance Structured ComponentPlanNode
+
+instance Binary PlannedComponent
+instance Structured PlannedComponent
+
+instance Binary PlannedInstantiation
+instance Structured PlannedInstantiation
+
+instance Binary PlannedPackage
+instance Structured PlannedPackage
+
 instance IsNode ComponentPlanNode where
   type Key ComponentPlanNode = PlanNodeKey
   nodeKey (PlanPreExisting sid _) = PlanNodeKey sid Nothing

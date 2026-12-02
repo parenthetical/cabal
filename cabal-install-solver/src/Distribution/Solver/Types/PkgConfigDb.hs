@@ -59,4 +59,3 @@ pkgConfigPkgIsPresent (PkgConfigDb db) pn vr =
 -- but its version is not known.
 pkgConfigDbPkgVersion :: PkgConfigDb -> PkgconfigName -> Maybe (Maybe PkgconfigVersion)
 pkgConfigDbPkgVersion (PkgConfigDb db) pn = M.lookup pn db
-

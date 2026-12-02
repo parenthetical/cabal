@@ -372,6 +372,9 @@ data ProjectBuildContext = ProjectBuildContext
   -- ^ This is the improved plan, before we select a plan subset based on
   -- the build targets, and before we do the dry-run. So this contains
   -- all packages in the project.
+  , componentPlan :: ComponentPlan
+  -- ^ The components and their dependencies before elaboration adds paths
+  -- and hashed unit ids.
   , elaboratedPlanToExecute :: ElaboratedInstallPlan
   -- ^ This is the 'elaboratedPlanOriginal' after we select a plan subset
   -- and do the dry-run phase to find out what is up-to or out-of date.
@@ -393,7 +396,7 @@ data ProjectBuildContext = ProjectBuildContext
 withInstallPlan
   :: Verbosity
   -> ProjectBaseContext
-  -> (ElaboratedInstallPlan -> ElaboratedSharedConfig -> IO a)
+  -> (ComponentPlan -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> IO a)
   -> IO a
 withInstallPlan
   verbosity
@@ -409,7 +412,7 @@ withInstallPlan
     -- everything in the project. This is independent of any specific targets
     -- the user has asked for.
     --
-    (elaboratedPlan, _, elaboratedShared, _, _) <-
+    (_, elaboratedPlan, componentPlan, elaboratedShared, _, _) <-
       rebuildInstallPlan
         verbosity
         distDirLayout
@@ -417,7 +420,7 @@ withInstallPlan
         projectConfig
         localPackages
         installedPackages
-    action elaboratedPlan elaboratedShared
+    action componentPlan elaboratedPlan elaboratedShared
 
 runProjectPreBuildPhase
   :: Verbosity
@@ -438,7 +441,7 @@ runProjectPreBuildPhase
     -- everything in the project. This is independent of any specific targets
     -- the user has asked for.
     --
-    (elaboratedPlan, _, elaboratedShared, _, _) <-
+    (_, elaboratedPlan, componentPlan, elaboratedShared, _, _) <-
       rebuildInstallPlan
         verbosity
         distDirLayout
@@ -478,6 +481,7 @@ runProjectPreBuildPhase
     return
       ProjectBuildContext
         { elaboratedPlanOriginal = elaboratedPlan
+        , componentPlan
         , elaboratedPlanToExecute = elaboratedPlan''
         , elaboratedShared
         , pkgsBuildStatus
@@ -517,6 +521,7 @@ runProjectBuildPhaseWithResult
         projectConfig
         distDirLayout
         (cabalStoreDirLayout cabalDirLayout)
+        componentPlan
         elaboratedPlanToExecute
         elaboratedShared
         pkgsBuildStatus
