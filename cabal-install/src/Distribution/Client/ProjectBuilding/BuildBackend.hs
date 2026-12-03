@@ -74,7 +74,7 @@ import Distribution.Simple.Program.Db (ProgramDb, restoreProgramDb, setProgramSe
 import Distribution.Simple.Errors (CabalException (RawSystemStdout))
 import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
 import Distribution.Simple.Setup (ConfigFlags (..))
-import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, notice, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
+import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, info, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
 import Distribution.Solver.Types.ComponentPlan (ComponentPlan)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.System (Platform)
@@ -119,7 +119,7 @@ buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
               { Process.cwd = Just (distProjectRootDirectory distDirLayout)
               , Process.std_in = Process.CreatePipe
               }
-      notice verbosity $
+      info verbosity $
         "Building " ++ show (length resultUnits) ++ " unit"
           ++ (if length resultUnits == 1 then "" else "s")
           ++ " with the build backend "

@@ -1165,7 +1165,7 @@ printPlan
     if null pkgs && currentCommand == BuildCommand
       then notice verbosity "Up to date"
       else
-        if not (null pkgs)
+        if not (null listedPkgs)
           then
             noticeNoWrap verbosity $
               unlines $
@@ -1176,10 +1176,25 @@ printPlan
                     ++ ifNormal " (use -v for more details)"
                     ++ ":"
                 )
-                  : map (showPkgAndReason installDirTemplates storeDirLayout) pkgs
-          else return ()
+                  : map (showPkgAndReason installDirTemplates storeDirLayout) listedPkgs
+          else
+            if not (null pkgs)
+              then noticeNoWrap verbosity showBuildProfile
+              else return ()
     where
       pkgs = InstallPlan.executionOrder elaboratedPlan
+
+      -- A program backend reports its own progress, and cabal can't tell
+      -- which of its units are up to date, so listing them only repeats
+      -- the plan.
+      listedPkgs
+        | verbosityLevel verbosity >= Verbose = pkgs
+        | otherwise = filter (not . builtByBackend) pkgs
+
+      builtByBackend (ReadyPackage elab) =
+        case Map.lookup (installedUnitId elab) pkgsBuildStatus of
+          Just BuildStatusBuildBackend -> True
+          _ -> False
 
       ifVerbose s
         | verbosityLevel verbosity >= Verbose = s
