@@ -26,6 +26,7 @@ import Distribution.Pretty
 import Distribution.Simple (VersionRange)
 import Distribution.Simple.Utils
 import Network.URI
+import System.FilePath (takeFileName)
 import Text.PrettyPrint hiding (render, (<>))
 import qualified Text.PrettyPrint as PP
 import Text.Regex.Posix.ByteString (WrapError)
@@ -889,8 +890,9 @@ exceptionMessageCabalInstall e = case e of
     renderCabalFileParseError cbfError
   ProjectConfigParseFailure pcfError ->
     renderProjectConfigParseError pcfError
+  -- The backend has reported the failure, and -v shows its path.
   BuildBackendFailed backend code ->
-    "The build backend " ++ backend ++ " failed with exit code " ++ show code ++ "."
+    "The build backend " ++ takeFileName backend ++ " failed with exit code " ++ show code ++ "."
   BuildBackendUnreadableLine backend line ->
     "The build backend " ++ backend ++ " printed a line that cabal doesn't understand: " ++ line
   BuildBackendUnreadableAnswer backend problem ->
