@@ -72,7 +72,7 @@ import Distribution.InstalledPackageInfo qualified as IPI
 import Distribution.ModuleName (ModuleName)
 import Distribution.Package
 import Distribution.PackageDescription
-import Distribution.PackageDescription.BuildToolDepends (getAllInternalToolDependencies)
+import Distribution.PackageDescription.BuildToolDepends (getAllInternalToolDependencies, getAllToolDependencies)
 import Distribution.PackageDescription.Configuration (finalizePD)
 import Distribution.Pretty (prettyShow)
 import Distribution.Solver.Types.ComponentDeps qualified as CD
@@ -496,8 +496,9 @@ componentPlan perComponent detailed platform comp pkgs =
       ]
 
     -- The keys of what a component needs: the libraries it names in its
-    -- build-depends and the executables in its build-tool-depends, of its
-    -- own package or of the packages the solver chose for them.
+    -- build-depends and the executables in its build-tool-depends and
+    -- build-tools, of its own package or of the packages the solver chose
+    -- for them.
     depKeys :: ConfiguredPackage loc -> Component -> Either ComponentPlanProblem [PlanNodeKey]
     depKeys cp c = traverse (uncurry key) (depNames cp c)
       where
@@ -513,7 +514,7 @@ componentPlan perComponent detailed platform comp pkgs =
     exeKeys cp c = [k | (pn, cn@CExeName{}) <- depNames cp c, Just sid' <- [depSolverId cp c pn cn], let k = componentKey sid' cn]
 
     depNames :: ConfiguredPackage loc -> Component -> [(PackageName, ComponentName)]
-    depNames _ c = libDeps ++ exeDeps
+    depNames cp c = libDeps ++ exeDeps
       where
         bi = componentBuildInfo c
         libDeps =
@@ -523,7 +524,9 @@ componentPlan perComponent detailed platform comp pkgs =
           ]
         exeDeps =
           [ (pn, CExeName en)
-          | ExeDependency pn en _ <- buildToolDepends bi
+          -- As the solver does, with the build-tools that name an
+          -- executable of the package or a known tool.
+          | ExeDependency pn en _ <- getAllToolDependencies (cpDescription cp) bi
           ]
 
     -- The package the solver chose for a dependency of a component on a

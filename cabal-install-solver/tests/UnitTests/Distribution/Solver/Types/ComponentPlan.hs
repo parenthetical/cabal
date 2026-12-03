@@ -41,6 +41,13 @@ tests =
   , testCase "a component depends on the library of another package" $
       nodeDeps [pkg "a" [aCabal] [], pkg "b" [bCabal "a"] [("a", [CD.ComponentLib])]] (key "b" (CLibName LMainLibName))
         @?= [key "a" (CLibName LMainLibName)]
+  , testCase "a component depends on the executable it names in build-tools" $
+      nodeDeps
+        [ pkg "happy" [happyCabal] []
+        , withExeDeps [("happy", [CD.ComponentLib])] (pkg "l" [legacyToolCabal] [])
+        ]
+        (key "l" (CLibName LMainLibName))
+        @?= [key "happy" (CExeName (mkComponentNameOf "happy"))]
   , testCase "a Custom package is one whole node" $ do
       let plan = expectPlan [pkg "c" [customCabal] []]
       sort (map nodeKey (Graph.toList plan)) @?= [wholeKey "c"]
@@ -146,6 +153,38 @@ pkg n cabalLines deps =
     gpd =
       fromMaybe (error ("can't parse the .cabal file of " ++ n)) $
         parseGenericPackageDescriptionMaybe (BS8.pack (unlines cabalLines))
+
+-- | The package with the solver's choice of packages for its components'
+-- executable dependencies.
+withExeDeps :: [(String, [CD.Component])] -> ResolverPackage () -> ResolverPackage ()
+withExeDeps deps (Configured spkg) =
+  Configured spkg{solverPkgExeDeps = CD.fromList [(c, [PlannedId (pkgId d)]) | (d, cs) <- deps, c <- cs]}
+withExeDeps _ other = other
+
+-- | A package @happy@ with an executable @happy@.
+happyCabal :: String
+happyCabal =
+  unlines
+    [ "cabal-version: 3.0"
+    , "name: happy"
+    , "version: 1"
+    , "executable happy"
+    , "  main-is: Main.hs"
+    , "  default-language: Haskell2010"
+    ]
+
+-- | A package @l@ whose library needs @happy@ through the legacy
+-- @build-tools@ field, which cabal-version 3.0 removed.
+legacyToolCabal :: String
+legacyToolCabal =
+  unlines
+    [ "cabal-version: 2.4"
+    , "name: l"
+    , "version: 1"
+    , "library"
+    , "  build-tools: happy"
+    , "  default-language: Haskell2010"
+    ]
 
 -- | A package with a library and an executable that uses it.
 aCabal :: String
