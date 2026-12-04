@@ -69,6 +69,11 @@ module Distribution.Client.ProjectPlanning
   , pruneInstallPlanToDependencies
   , CannotPruneDependencies (..)
 
+    -- * Reading the component plan with elaboration's ids
+  , renameConfiguredComponent
+  , renameLinkedComponent
+  , configuredComponentLibDependencies
+
     -- * Utils required for building
   , pkgHasEphemeralBuildTargets
   , elabBuildTargetWholeComponents
@@ -78,6 +83,7 @@ module Distribution.Client.ProjectPlanning
     -- * Setup.hs CLI flags for building
   , setupHsScriptOptions
   , elabIsMainLibOrExeComponent
+  , componentIsMainLibOrExe
   , elabSetupBuildType
   , setupHsCommonFlags
   , setupHsConfigureFlags
@@ -1894,17 +1900,10 @@ elaborateInstallPlan
                         <+> quotes (pretty pkgid)
                 let cc0 = renameConfiguredComponent toElabCid cc_plan
 
-                let do_ cid =
-                      let cid' = annotatedIdToConfiguredId . ci_ann_id $ cid
-                       in (cid', False) -- filled in later in pruneInstallPlanPhase2)
-                      -- 2. Read out the dependencies from the ConfiguredComponent cc0
+                -- 2. Read out the dependencies from the ConfiguredComponent cc0
                 let compLibDependencies =
-                      -- Nub because includes can show up multiple times
-                      ordNub
-                        ( map
-                            (\cid -> do_ cid)
-                            (cc_includes cc0)
-                        )
+                      -- The flag is filled in later in pruneInstallPlanPhase2
+                      map (\cid -> (cid, False)) (configuredComponentLibDependencies cc0)
                     compExeDependencies =
                       map
                         annotatedIdToConfiguredId
@@ -2696,6 +2695,11 @@ renameConfiguredComponent f cc =
     , cc_exe_deps = map (fmap f) (cc_exe_deps cc)
     , cc_includes = [incl{ci_ann_id = fmap f (ci_ann_id incl)} | incl <- cc_includes cc]
     }
+
+-- | Each include once, since an include can show up more than once.
+configuredComponentLibDependencies :: ConfiguredComponent -> [ConfiguredId]
+configuredComponentLibDependencies cc =
+  ordNub (map (annotatedIdToConfiguredId . ci_ann_id) (cc_includes cc))
 
 -- | Swap the component plan's ids of the components that a linked
 -- component names, in its includes and in the modules of its shape, for
@@ -3901,12 +3905,14 @@ elabIsMainLibOrExeComponent elab = case elabPkgOrComp elab of
   -- if it's a package, it's all together, so we have to assume it's
   -- at least a library or executable.
   ElabPackage _ -> True
-  -- if it's a component, we have to check if it's a Main Library or Executable
-  -- as opposed to SubLib, FLib, Test, Bench, or Setup component.
-  ElabComponent (ElaboratedComponent{compSolverName = CD.ComponentLib}) -> True
-  ElabComponent (ElaboratedComponent{compSolverName = CD.ComponentExe _}) -> True
-  -- everything else is not a main lib or exe component
-  ElabComponent _ -> False
+  ElabComponent comp -> componentIsMainLibOrExe (compSolverName comp)
+
+-- | Whether a component is the main library or an executable, as opposed to
+-- a sublibrary, foreign library, test suite, benchmark or setup script.
+componentIsMainLibOrExe :: CD.Component -> Bool
+componentIsMainLibOrExe CD.ComponentLib = True
+componentIsMainLibOrExe (CD.ComponentExe _) = True
+componentIsMainLibOrExe _ = False
 
 -- | See 'componentSetupBuildType'.
 elabSetupBuildType :: ElaboratedConfiguredPackage -> PD.BuildType
