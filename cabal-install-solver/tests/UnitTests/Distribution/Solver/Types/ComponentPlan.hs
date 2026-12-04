@@ -48,6 +48,20 @@ tests =
         ]
         (key "l" (CLibName LMainLibName))
         @?= [key "happy" (CExeName (mkComponentNameOf "happy"))]
+  , testCase "an executable dependency names the executable" $
+      exeDepsOf
+        [ pkg "happy" [happyCabal] []
+        , withExeDeps [("happy", [CD.ComponentLib])] (pkg "l" [legacyToolCabal] [])
+        ]
+        (key "l" (CLibName LMainLibName))
+        @?= [PlannedExeDependency (key "happy" (CExeName (mkComponentNameOf "happy"))) (mkComponentNameOf "happy")]
+  , testCase "an executable dependency on a Custom package names the executable" $
+      exeDepsOf
+        [ pkg "c" [customExeCabal] []
+        , withExeDeps [("c", [CD.ComponentLib])] (pkg "t" [toolUserCabal "c:c-exe"] [])
+        ]
+        (key "t" (CLibName LMainLibName))
+        @?= [PlannedExeDependency (wholeKey "c") (mkComponentNameOf "c-exe")]
   , testCase "a Custom package is one whole node" $ do
       let plan = expectPlan [pkg "c" [customCabal] []]
       sort (map nodeKey (Graph.toList plan)) @?= [wholeKey "c"]
@@ -123,6 +137,8 @@ tests =
     expectPlan pkgs = either (\ps -> error ("componentPlan failed: " ++ show ps)) id (componentPlan True False buildPlatform compiler pkgs)
 
     nodeDeps pkgs k = sort (maybe [] nodeNeighbors (Graph.lookup k (expectPlan pkgs)))
+
+    exeDepsOf pkgs k = maybe [] nodeExeDependencies (Graph.lookup k (expectPlan pkgs))
 
     key n cn = PlanNodeKey (PlannedId (pkgId n)) (Just cn)
     wholeKey n = PlanNodeKey (PlannedId (pkgId n)) Nothing
@@ -224,6 +240,33 @@ customCabal =
     , "custom-setup"
     , "  setup-depends: base"
     , "library"
+    , "  default-language: Haskell2010"
+    ]
+
+-- | A package @c@ with a Custom setup and an executable @c-exe@.
+customExeCabal :: String
+customExeCabal =
+  unlines
+    [ "cabal-version: 3.0"
+    , "name: c"
+    , "version: 1"
+    , "build-type: Custom"
+    , "custom-setup"
+    , "  setup-depends: base"
+    , "executable c-exe"
+    , "  main-is: Main.hs"
+    , "  default-language: Haskell2010"
+    ]
+
+-- | A package @t@ whose library needs the given executable.
+toolUserCabal :: String -> String
+toolUserCabal tool =
+  unlines
+    [ "cabal-version: 3.0"
+    , "name: t"
+    , "version: 1"
+    , "library"
+    , "  build-tool-depends: " ++ tool
     , "  default-language: Haskell2010"
     ]
 

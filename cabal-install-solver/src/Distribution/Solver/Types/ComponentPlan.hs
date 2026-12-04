@@ -34,6 +34,9 @@ module Distribution.Solver.Types.ComponentPlan
   , PlannedComponent (..)
   , PlannedInstantiation (..)
   , PlannedPackage (..)
+  , PlannedExeDependency (..)
+  , nodeLibDependencies
+  , nodeExeDependencies
   , planComponentId
   , packageComponentsInOrder
 
@@ -53,7 +56,7 @@ import Prelude ()
 
 import Control.Monad.State.Strict (State, evalState, gets, modify')
 import Data.Bifunctor (bimap)
-import Data.Either (fromRight, lefts)
+import Data.Either (lefts)
 import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Text.PrettyPrint (Doc)
@@ -141,9 +144,12 @@ data PlannedComponent = PlannedComponent
   -- modules it provides and which holes it has. 'Nothing' only when the
   -- package's components depend on each other in a cycle, which is a
   -- 'ComponentCycle' problem.
-  , plannedComponentDeps :: ![PlanNodeKey]
-  -- ^ The libraries and executables, of this package or others, and the
-  -- instantiations of libraries, that it needs.
+  , plannedComponentLibDeps :: ![PlanNodeKey]
+  -- ^ The libraries, of this package or others, and the instantiations of
+  -- libraries, that it needs.
+  , plannedComponentExeDeps :: ![PlannedExeDependency]
+  -- ^ The executables it needs, by its @build-tool-depends@ and
+  -- @build-tools@.
   , plannedComponentPackageDeps :: ![ComponentName]
   -- ^ The components of its own package that it needs, by its
   -- -depends@, -tool-depends@ and -tools@, which order a
@@ -160,9 +166,11 @@ data PlannedInstantiation = PlannedInstantiation
   -- ^ The 'planComponentId' of the indefinite library.
   , plannedInstantiationWith :: !(Map ModuleName Module)
   -- ^ What fills each hole.
-  , plannedInstantiationDeps :: ![PlanNodeKey]
+  , plannedInstantiationLibDeps :: ![PlanNodeKey]
   -- ^ The indefinite library, the units filling its holes, and its own
-  -- dependencies, instantiated likewise.
+  -- library dependencies, instantiated likewise.
+  , plannedInstantiationExeDeps :: ![PlannedExeDependency]
+  -- ^ The executables the library needs.
   , plannedInstantiationIncludes :: ![DefUnitId]
   -- ^ The units the library includes, instantiated likewise, in order:
   -- named by the plan's ids, as 'plannedInstantiationWith' is.
@@ -177,7 +185,10 @@ data PlannedPackage = PlannedPackage
   , plannedPackageStanzas :: !OptionalStanzaSet
   , plannedPackageReasons :: !(NonEmpty NotPerComponentReason)
   -- ^ Why it can't be built per component.
-  , plannedPackageDeps :: ![PlanNodeKey]
+  , plannedPackageLibDeps :: ![PlanNodeKey]
+  -- ^ The libraries its components need.
+  , plannedPackageExeDeps :: ![PlannedExeDependency]
+  -- ^ The executables its components need.
   , plannedPackageLinked :: !(Map ComponentName (ConfiguredComponent, LinkedComponent))
   -- ^ Its components, configured and mix-in linked as for
   -- 'plannedComponentConfigured' and 'plannedComponentLinked', all but those in a
@@ -188,8 +199,20 @@ data PlannedPackage = PlannedPackage
   }
   deriving (Eq, Show, Generic)
 
+-- | An executable that a node needs: the node that builds it, and its name,
+-- which the node's key doesn't have when the executable's package is
+-- installed or built whole.
+data PlannedExeDependency = PlannedExeDependency
+  { plannedExeDependencyNode :: !PlanNodeKey
+  , plannedExeDependencyName :: !ExecutableName
+  }
+  deriving (Eq, Ord, Show, Generic)
+
 instance Binary PlanNodeKey
 instance Structured PlanNodeKey
+
+instance Binary PlannedExeDependency
+instance Structured PlannedExeDependency
 
 instance Binary ComponentPlanNode
 instance Structured ComponentPlanNode
@@ -213,13 +236,28 @@ instance IsNode ComponentPlanNode where
       (plannedInstantiationComponent i)
       (plannedInstantiationWith i)
   nodeKey (PlanWholePackage p) = PlanNodeKey (plannedPackageId p) Nothing
-  nodeNeighbors (PlanPreExisting _ ipkg) =
-    [ PlanNodeKey sid Nothing
-    | sid <- concatMap snd (CD.toList (instSolverPkgLibDeps ipkg) ++ CD.toList (instSolverPkgExeDeps ipkg))
-    ]
-  nodeNeighbors (PlanComponent c) = plannedComponentDeps c
-  nodeNeighbors (PlanInstantiation i) = plannedInstantiationDeps i
-  nodeNeighbors (PlanWholePackage p) = plannedPackageDeps p
+  nodeNeighbors node@PlanPreExisting{} = nodeLibDependencies node
+  nodeNeighbors node =
+    ordNub (nodeLibDependencies node ++ map plannedExeDependencyNode (nodeExeDependencies node))
+
+-- | The libraries and instantiations that a node needs. An installed unit's
+-- are all its dependencies, which the installed package doesn't tell apart.
+nodeLibDependencies :: ComponentPlanNode -> [PlanNodeKey]
+nodeLibDependencies (PlanPreExisting _ ipkg) =
+  [ PlanNodeKey sid Nothing
+  | sid <- concatMap snd (CD.toList (instSolverPkgLibDeps ipkg) ++ CD.toList (instSolverPkgExeDeps ipkg))
+  ]
+nodeLibDependencies (PlanComponent c) = plannedComponentLibDeps c
+nodeLibDependencies (PlanInstantiation i) = plannedInstantiationLibDeps i
+nodeLibDependencies (PlanWholePackage p) = plannedPackageLibDeps p
+
+-- | The executables that a node needs; none for an installed unit, which
+-- is already built.
+nodeExeDependencies :: ComponentPlanNode -> [PlannedExeDependency]
+nodeExeDependencies PlanPreExisting{} = []
+nodeExeDependencies (PlanComponent c) = plannedComponentExeDeps c
+nodeExeDependencies (PlanInstantiation i) = plannedInstantiationExeDeps i
+nodeExeDependencies (PlanWholePackage p) = plannedPackageExeDeps p
 
 -- | The 'ComponentId' of a component of a source package in the plan. It is
 -- made from the package id and component name alone, so it says nothing
@@ -413,10 +451,6 @@ componentPlan perComponent detailed platform comp pkgs =
         , isJust (cpReasons cp)
         ]
 
-    -- Only called once 'depProblems' is empty, so 'depKeys' succeeds.
-    deps :: ConfiguredPackage loc -> Component -> [PlanNodeKey]
-    deps cp c = fromRight [] (depKeys cp c)
-
     (componentNodes, instantiations) =
       flip evalState (Map.empty, Map.empty) $ do
         nodes <- traverse planPackage configured
@@ -435,7 +469,8 @@ componentPlan perComponent detailed platform comp pkgs =
                   , plannedPackageFlags = solverPkgFlags spkg
                   , plannedPackageStanzas = solverPkgStanzas spkg
                   , plannedPackageReasons = reasons
-                  , plannedPackageDeps = ordNub (concatMap (deps cp) (cpComponents cp))
+                  , plannedPackageLibDeps = ordNub (concatMap (libKeys cp) (cpComponents cp))
+                  , plannedPackageExeDeps = ordNub (concatMap (exeDependencies cp) (cpComponents cp))
                   , plannedPackageComponents = componentsInOrder cp
                   , plannedPackageLinked =
                       Map.fromList
@@ -458,7 +493,8 @@ componentPlan perComponent detailed platform comp pkgs =
                   , plannedComponentFlags = solverPkgFlags spkg
                   , plannedComponentConfigured = fst <$> l
                   , plannedComponentLinked = snd <$> l
-                  , plannedComponentDeps = ordNub (libDeps ++ exeKeys cp c)
+                  , plannedComponentLibDeps = ordNub libDeps
+                  , plannedComponentExeDeps = ordNub (exeDependencies cp c)
                   , plannedComponentPackageDeps = packageDeps cp c
                   }
       where
@@ -507,11 +543,16 @@ componentPlan perComponent detailed platform comp pkgs =
           Just sid' -> Right (componentKey sid' cn)
           Nothing -> Left (NoSolverChoice (packageId spkg) (componentName c) pn)
 
-    -- The same, split into libraries and executables, once 'depProblems'
-    -- is known to be empty.
-    libKeys, exeKeys :: ConfiguredPackage loc -> Component -> [PlanNodeKey]
+    -- The libraries and the executables separately, once 'depProblems' is
+    -- known to be empty.
+    libKeys :: ConfiguredPackage loc -> Component -> [PlanNodeKey]
     libKeys cp c = [k | (pn, cn@CLibName{}) <- depNames cp c, Just sid' <- [depSolverId cp c pn cn], let k = componentKey sid' cn]
-    exeKeys cp c = [k | (pn, cn@CExeName{}) <- depNames cp c, Just sid' <- [depSolverId cp c pn cn], let k = componentKey sid' cn]
+    exeDependencies :: ConfiguredPackage loc -> Component -> [PlannedExeDependency]
+    exeDependencies cp c =
+      [ PlannedExeDependency (componentKey sid' cn) exeName
+      | (pn, cn@(CExeName exeName)) <- depNames cp c
+      , Just sid' <- [depSolverId cp c pn cn]
+      ]
 
     depNames :: ConfiguredPackage loc -> Component -> [(PackageName, ComponentName)]
     depNames cp c = libDeps ++ exeDeps
@@ -765,26 +806,27 @@ componentPlan perComponent detailed platform comp pkgs =
           unless seen $ do
             -- Recorded before its dependencies are worked out, which may
             -- refer to it; replaced once they are.
-            record key (inst pid cn [] [])
+            record key (inst pid cn [] [] [])
             incs <- for (map ci_id (lc_includes lc)) (substUnitId insts)
             let incDeps = map snd incs
             fillers <- for [u | Module u _ <- Map.elems insts] uidKey
             let selfKey = componentKey (PlannedId pid) cn
-                exes = maybe [] (\cp -> exeKeys cp (componentOf cp cn)) (Map.lookup pid configuredById)
-            record key (inst pid cn (ordNub (selfKey : catMaybes incDeps ++ catMaybes fillers ++ exes)) (map fst incs))
+                exes = maybe [] (\cp -> exeDependencies cp (componentOf cp cn)) (Map.lookup pid configuredById)
+            record key (inst pid cn (ordNub (selfKey : catMaybes incDeps ++ catMaybes fillers)) (ordNub exes) (map fst incs))
           return (def_uid, Just key)
       | otherwise = return (def_uid, cidKey cid)
       where
         def_uid = mkDefUnitId cid insts
         record key i =
           modify' (bimap (Map.insert key (PlanInstantiation i)) (Map.insert (unDefUnitId def_uid) key))
-        inst pid cn ds is =
+        inst pid cn ds es is =
           PlannedInstantiation
             { plannedInstantiationPackage = PlannedId pid
             , plannedInstantiationComponent = cn
             , plannedInstantiationComponentId = cid
             , plannedInstantiationWith = insts
-            , plannedInstantiationDeps = ds
+            , plannedInstantiationLibDeps = ds
+            , plannedInstantiationExeDeps = es
             , plannedInstantiationIncludes = is
             }
 
