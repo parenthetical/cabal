@@ -303,11 +303,13 @@ instance Binary BuildBackendPurpose
 instance Structured BuildBackendPurpose
 
 -- | What cabal writes to the standard input of @PROGRAM unit-environment@:
--- the plan, the result link of the build that has the unit's
--- dependencies, the unit whose targets cabal runs, the targets' purpose, and
--- the directory whose links keep the environment's paths alive.
+-- the component graph and the elaborated plan, the result link of the build
+-- that has the unit's dependencies, the unit whose targets cabal runs, the
+-- targets' purpose, and the directory whose links keep the environment's
+-- paths alive.
 data UnitEnvironmentRequest = UnitEnvironmentRequest
-  { unitEnvironmentPlan :: ElaboratedInstallPlan
+  { unitEnvironmentComponentPlan :: ComponentPlan
+  , unitEnvironmentPlan :: ElaboratedInstallPlan
   , unitEnvironmentSharedConfig :: ElaboratedSharedConfig
   , unitEnvironmentResultLink :: FilePath
   , unitEnvironmentUnit :: UnitId
@@ -409,15 +411,16 @@ readBuildBackendUnitEnvironment
   -- ^ The build backend.
   -> FilePath
   -- ^ The result link of the build that has the unit's dependencies.
+  -> ComponentPlan
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> BuildBackendPurpose
   -> UnitId
   -> IO BuildBackendEnvironment
-readBuildBackendUnitEnvironment verbosity distDirLayout backend resultLink plan shared purpose unitId = do
+readBuildBackendUnitEnvironment verbosity distDirLayout backend resultLink componentPlan plan shared purpose unitId = do
   createDirectoryIfMissingVerbose verbosity True (distBuildBackendUnitEnvironmentsDirectory distDirLayout)
   let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
-      request = UnitEnvironmentRequest requestPlan requestShared resultLink unitId environmentDirectory purpose
+      request = UnitEnvironmentRequest componentPlan requestPlan requestShared resultLink unitId environmentDirectory purpose
   (output, errors, exitCode) <-
     rawSystemStdInOut
       verbosity

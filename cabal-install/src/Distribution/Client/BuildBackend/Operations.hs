@@ -85,6 +85,7 @@ data BuildBackendOperations = BuildBackendOperations
       :: Verbosity
       -> BuildBackendResult
       -> DistDirLayout
+      -> ComponentPlan
       -> ElaboratedInstallPlan
       -> ElaboratedSharedConfig
       -> BuildBackendPurpose
@@ -119,7 +120,7 @@ hostBuildBackend =
     , buildBackendBuild = \verbosity projectConfig distDirLayout storeDirLayout _ plan shared buildStatus buildSettings ->
         (,HostBuildBackendResult)
           <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings
-    , buildBackendEnvironment = \_ _ _ _ _ _ _ -> return noBuildBackendEnvironment
+    , buildBackendEnvironment = \_ _ _ _ _ _ _ _ -> return noBuildBackendEnvironment
     , buildBackendExecutable = \_ _ distDirLayout storeDirLayout shared elab component ->
         let executable = unUnqualComponentName component
          in return (binDirectoryFor distDirLayout (Just storeDirLayout) shared elab executable </> executable)
@@ -161,11 +162,11 @@ programBuildBackend backend = operations
                     plan
                     shared
                     buildSettings
-                    (buildBackendEnvironment operations verbosity result distDirLayout plan shared)
+                    (buildBackendEnvironment operations verbosity result distDirLayout componentPlan plan shared)
                     (programExecutable verbosity result shared)
                 return (outcomes, result)
-        , buildBackendEnvironment = \verbosity result distDirLayout plan shared purpose unitId ->
-            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) plan shared purpose unitId
+        , buildBackendEnvironment = \verbosity result distDirLayout componentPlan plan shared purpose unitId ->
+            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) componentPlan plan shared purpose unitId
         , buildBackendExecutable = \verbosity result _ _ shared elab component ->
             programExecutable verbosity result shared elab component
         , buildBackendExecutablePathsNeedBuild = True
