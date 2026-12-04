@@ -68,6 +68,10 @@ tests =
   , testCase "a dependency on a Custom package points at its whole node" $
       nodeDeps [pkg "c" [customCabal] [], pkg "b" [bCabal "c"] [("c", [CD.ComponentLib])]] (key "b" (CLibName LMainLibName))
         @?= [wholeKey "c"]
+  , testCase "a Custom package depends on the libraries of its setup-depends" $ do
+      let plan = expectPlan [pkg "str-impl" [strImplCabal] [], pkg "c" [customCabal] [("str-impl", [CD.ComponentSetup])]]
+      nodeDepsIn plan (wholeKey "c") @?= [strImplKey]
+      maybe [] nodeSetupDependencies (Graph.lookup (wholeKey "c") plan) @?= [strImplKey]
   , testCase "a dependency the solver chose nothing for is a problem" $
       case componentPlan True False buildPlatform compiler [pkg "b" [bCabal "a"] []] of
         Left (NoSolverChoice _ _ pn :| []) -> pn @?= mkPackageName "a"

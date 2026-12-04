@@ -37,6 +37,7 @@ module Distribution.Solver.Types.ComponentPlan
   , PlannedExeDependency (..)
   , nodeLibDependencies
   , nodeExeDependencies
+  , nodeSetupDependencies
   , planComponentId
   , packageComponentsInOrder
 
@@ -189,6 +190,9 @@ data PlannedPackage = PlannedPackage
   -- ^ The libraries its components need.
   , plannedPackageExeDeps :: ![PlannedExeDependency]
   -- ^ The executables its components need.
+  , plannedPackageSetupDeps :: ![PlanNodeKey]
+  -- ^ The libraries its setup script needs, by its @setup-depends@. Only a
+  -- Custom or Hooks package compiles a setup script of its own.
   , plannedPackageLinked :: !(Map ComponentName (ConfiguredComponent, LinkedComponent))
   -- ^ Its components, configured and mix-in linked as for
   -- 'plannedComponentConfigured' and 'plannedComponentLinked', all but those in a
@@ -238,7 +242,11 @@ instance IsNode ComponentPlanNode where
   nodeKey (PlanWholePackage p) = PlanNodeKey (plannedPackageId p) Nothing
   nodeNeighbors node@PlanPreExisting{} = nodeLibDependencies node
   nodeNeighbors node =
-    ordNub (nodeLibDependencies node ++ map plannedExeDependencyNode (nodeExeDependencies node))
+    ordNub
+      ( nodeLibDependencies node
+          ++ map plannedExeDependencyNode (nodeExeDependencies node)
+          ++ nodeSetupDependencies node
+      )
 
 -- | The libraries and instantiations that a node needs. An installed unit's
 -- are all its dependencies, which the installed package doesn't tell apart.
@@ -258,6 +266,12 @@ nodeExeDependencies PlanPreExisting{} = []
 nodeExeDependencies (PlanComponent c) = plannedComponentExeDeps c
 nodeExeDependencies (PlanInstantiation i) = plannedInstantiationExeDeps i
 nodeExeDependencies (PlanWholePackage p) = plannedPackageExeDeps p
+
+-- | The libraries that a node's setup script needs. Only a package built
+-- whole has a setup script of its own.
+nodeSetupDependencies :: ComponentPlanNode -> [PlanNodeKey]
+nodeSetupDependencies (PlanWholePackage p) = plannedPackageSetupDeps p
+nodeSetupDependencies _ = []
 
 -- | The 'ComponentId' of a component of a source package in the plan. It is
 -- made from the package id and component name alone, so it says nothing
@@ -471,6 +485,7 @@ componentPlan perComponent detailed platform comp pkgs =
                   , plannedPackageReasons = reasons
                   , plannedPackageLibDeps = ordNub (concatMap (libKeys cp) (cpComponents cp))
                   , plannedPackageExeDeps = ordNub (concatMap (exeDependencies cp) (cpComponents cp))
+                  , plannedPackageSetupDeps = setupKeys cp
                   , plannedPackageComponents = componentsInOrder cp
                   , plannedPackageLinked =
                       Map.fromList
@@ -553,6 +568,26 @@ componentPlan perComponent detailed platform comp pkgs =
       | (pn, cn@(CExeName exeName)) <- depNames cp c
       , Just sid' <- [depSolverId cp c pn cn]
       ]
+
+    -- The main libraries of the packages the solver chose for a Custom or
+    -- Hooks package's setup script, which is what elaboration gives the
+    -- script. The solver also chooses them for other build types, whose
+    -- setup script cabal-install doesn't compile.
+    setupKeys :: ConfiguredPackage loc -> [PlanNodeKey]
+    setupKeys cp
+      | buildType (packageHeader (cpDescription cp)) `elem` [Custom, Hooks] =
+          ordNub
+            [ componentKey sid' (CLibName LMainLibName)
+            | sid' <- CD.setupDeps (solverPkgLibDeps (cpSolverPackage cp))
+            , hasMainLibrary sid'
+            ]
+      | otherwise = []
+
+    hasMainLibrary :: SolverId -> Bool
+    hasMainLibrary (PlannedId pid) =
+      maybe False (any ((== CLibName LMainLibName) . componentName) . cpComponents) (Map.lookup pid configuredById)
+    hasMainLibrary (PreExistingId _ uid) =
+      maybe False ((== LMainLibName) . IPI.sourceLibName) (Map.lookup uid installedByUnitId)
 
     depNames :: ConfiguredPackage loc -> Component -> [(PackageName, ComponentName)]
     depNames cp c = libDeps ++ exeDeps
