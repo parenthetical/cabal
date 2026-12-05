@@ -15,6 +15,7 @@ import Distribution.Backpack.ModuleShape (ModuleShape (..))
 import Distribution.Compat.Graph (IsNode (..))
 import qualified Distribution.ModuleName as ModuleName
 import qualified Distribution.Compat.Graph as Graph
+import Distribution.CabalSpecVersion (CabalSpecVersion (..), cabalSpecMinimumLibraryVersion)
 import Distribution.Compiler (AbiTag (..), buildCompilerId, unknownCompilerInfo)
 import Distribution.Package
 import Distribution.PackageDescription
@@ -81,6 +82,19 @@ tests =
   , testCase "a package built whole with the stanzas it has stays the same" $ do
       let withTests = expectWholePackage "c" customTestPkgs
       wholePackageWithStanzas (optStanzaSetFromList [TestStanzas, BenchStanzas]) withTests @?= withTests
+  , testCase "a setup script gets the Cabal that its setup-depends need" $
+      plannedPackageSetupCabalVersion
+        ( expectWholePackage
+            "c"
+            [ pkg "Cabal" [libraryCabal "Cabal"] []
+            , pkg "setup-helper" [libraryUsingCabal "setup-helper" "Cabal"] [("Cabal", [CD.ComponentLib])]
+            , pkg "c" [customCabal] [("setup-helper", [CD.ComponentSetup])]
+            ]
+        )
+        @?= mkVersion [1]
+  , testCase "a setup script without Cabal among its setup-depends gets the oldest for its cabal-version" $
+      plannedPackageSetupCabalVersion (expectWholePackage "c" [pkg "str-impl" [strImplCabal] [], pkg "c" [customCabal] [("str-impl", [CD.ComponentSetup])]])
+        @?= mkVersion (cabalSpecMinimumLibraryVersion CabalSpecV3_0)
   , testCase "the roots of a plan are the nodes that nothing else needs" $
       sort (componentPlanRoots (expectPlan [pkg "a" [aCabal] [], pkg "b" [bCabal "a"] [("a", [CD.ComponentLib])]]))
         @?= sort [key "a" (CExeName (mkComponentNameOf "a-exe")), key "b" (CLibName LMainLibName)]
@@ -268,6 +282,29 @@ customCabal =
     , "custom-setup"
     , "  setup-depends: base"
     , "library"
+    , "  default-language: Haskell2010"
+    ]
+
+-- | A package with a library and nothing else.
+libraryCabal :: String -> String
+libraryCabal n =
+  unlines
+    [ "cabal-version: 3.0"
+    , "name: " ++ n
+    , "version: 1"
+    , "library"
+    , "  default-language: Haskell2010"
+    ]
+
+-- | A package whose library uses the given package.
+libraryUsingCabal :: String -> String -> String
+libraryUsingCabal n dep =
+  unlines
+    [ "cabal-version: 3.0"
+    , "name: " ++ n
+    , "version: 1"
+    , "library"
+    , "  build-depends: " ++ dep
     , "  default-language: Haskell2010"
     ]
 

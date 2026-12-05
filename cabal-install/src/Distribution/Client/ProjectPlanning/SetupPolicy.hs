@@ -30,6 +30,7 @@ import Distribution.Client.SolverInstallPlan (SolverPlanPackage)
 import Distribution.Solver.Types.ComponentDeps (ComponentDeps)
 import qualified Distribution.Solver.Types.ComponentDeps as CD
 import Distribution.Solver.Types.ResolverPackage (resolverPackageLibDeps)
+import Distribution.Solver.Types.ComponentPlan (setupScriptCabalVersion)
 import Distribution.Solver.Types.SolverId (SolverId)
 
 import Distribution.CabalSpecVersion
@@ -198,10 +199,7 @@ packageSetupScriptSpecVersion SetupCustomImplicitDeps pkg _ _
 -- solver picked. Or if it didn't depend on Cabal at all (which is very rare)
 -- then we look at the .cabal file to see what spec version it declares.
 packageSetupScriptSpecVersion _ pkg libDepGraph deps =
-  ExternalCabalLib $
-    case find ((cabalPkgname ==) . packageName) setupLibDeps of
-      Just dep -> packageVersion dep
-      Nothing -> mkVersion (cabalSpecMinimumLibraryVersion (specVersion pkg))
+  ExternalCabalLib (setupScriptCabalVersion pkg setupLibDeps)
   where
     setupLibDeps =
       maybe [] (map packageId) (Graph.closure libDepGraph (CD.setupDeps deps))

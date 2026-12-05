@@ -42,6 +42,7 @@ module Distribution.Solver.Types.ComponentPlan
   , packageComponentsInOrder
   , componentPlanRoots
   , wholePackageWithStanzas
+  , setupScriptCabalVersion
 
     -- * Packages built whole
   , NotPerComponentReason (..)
@@ -69,7 +70,7 @@ import Distribution.Backpack.ConfiguredComponent
 import Distribution.Backpack.FullUnitId (FullDb, FullUnitId (..))
 import Distribution.Backpack.LinkedComponent
 import Distribution.Backpack.ModuleShape (ModuleShape (..), shapeInstalledPackage)
-import Distribution.CabalSpecVersion (CabalSpecVersion (..))
+import Distribution.CabalSpecVersion (CabalSpecVersion (..), cabalSpecMinimumLibraryVersion)
 import Distribution.Compat.Graph (Graph, IsNode (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Compat.NonEmptySet qualified as NES
@@ -84,7 +85,7 @@ import Distribution.Pretty (prettyShow)
 import Distribution.Solver.Types.ComponentDeps qualified as CD
 import Distribution.Solver.Types.InstSolverPackage (InstSolverPackage (..))
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), OptionalStanzaSet, optStanzaSetIntersection, optStanzaSetMember, optStanzaSetToList)
-import Distribution.Solver.Types.ResolverPackage (ResolverPackage (..))
+import Distribution.Solver.Types.ResolverPackage (ResolverPackage (..), resolverPackageLibDeps)
 import Distribution.Solver.Types.SolverId (SolverId (..))
 import Distribution.Solver.Types.SolverPackage (SolverPackage (..))
 import Distribution.Solver.Types.SourcePackage (SourcePackage (..))
@@ -96,6 +97,7 @@ import Distribution.Types.ComponentRequestedSpec (ComponentRequestedSpec (..))
 import Distribution.Types.DependencySatisfaction (DependencySatisfaction (..))
 import Distribution.Types.MissingDependency (MissingDependency)
 import Distribution.Utils.Generic (ordNub)
+import Distribution.Version (Version, mkVersion)
 
 -- | The key of a node.
 data PlanNodeKey
@@ -198,6 +200,9 @@ data PlannedPackage = PlannedPackage
   , plannedPackageSetupDeps :: ![PlanNodeKey]
   -- ^ The libraries its setup script needs, by its @setup-depends@. Only a
   -- Custom or Hooks package compiles a setup script of its own.
+  , plannedPackageSetupCabalVersion :: !Version
+  -- ^ The Cabal library that its setup script is compiled with when it has
+  -- @setup-depends@ ('setupScriptCabalVersion').
   , plannedPackageLinked :: !(Map ComponentName (ConfiguredComponent, LinkedComponent))
   -- ^ Its components, configured and mix-in linked as for
   -- 'plannedComponentConfigured' and 'plannedComponentLinked', all but those in a
@@ -339,6 +344,15 @@ wholePackageWithStanzas stanzas p
       CTestName _ -> TestStanzas `optStanzaSetMember` kept
       CBenchName _ -> BenchStanzas `optStanzaSetMember` kept
       _ -> True
+
+-- | The Cabal version a setup script is compiled with: Cabal's version in
+-- the closure of the setup dependencies, or else the oldest that supports
+-- the package's @cabal-version@.
+setupScriptCabalVersion :: PackageHeader -> [PackageId] -> Version
+setupScriptCabalVersion pkg setupLibDeps =
+  case find ((mkPackageName "Cabal" ==) . packageName) setupLibDeps of
+    Just dep -> packageVersion dep
+    Nothing -> mkVersion (cabalSpecMinimumLibraryVersion (specVersion pkg))
 
 -- | The union of its components' dependencies, in their order.
 wholePackageDependencies :: [(ComponentName, [PlanNodeKey], [PlannedExeDependency])] -> ([PlanNodeKey], [PlannedExeDependency])
@@ -529,6 +543,7 @@ componentPlan perComponent detailed platform comp pkgs =
                   , plannedPackageExeDeps = snd (wholePackageDependencies componentDeps)
                   , plannedPackageComponentDeps = componentDeps
                   , plannedPackageSetupDeps = setupKeys cp
+                  , plannedPackageSetupCabalVersion = setupCabalVersion spkg pd
                   , plannedPackageComponents = componentsInOrder cp
                   , plannedPackageLinked =
                       Map.fromList
@@ -626,6 +641,19 @@ componentPlan perComponent detailed platform comp pkgs =
             , hasMainLibrary sid'
             ]
       | otherwise = []
+
+    -- As elaboration finds it: in the closure of the setup dependencies over
+    -- the libraries that the solver's packages need, setup scripts aside.
+    setupCabalVersion :: SolverPackage loc -> PackageDescription -> Version
+    setupCabalVersion spkg pd =
+      setupScriptCabalVersion
+        (packageHeader pd)
+        (maybe [] (map (\(Graph.N p _ _) -> packageId p)) (Graph.closure nonSetupLibraryGraph (CD.setupDeps (solverPkgLibDeps spkg))))
+
+    nonSetupLibraryGraph :: Graph (Graph.Node SolverId (ResolverPackage loc))
+    nonSetupLibraryGraph =
+      Graph.fromDistinctList
+        [Graph.N p (nodeKey p) (ordNub (CD.nonSetupDeps (resolverPackageLibDeps p))) | p <- pkgs]
 
     hasMainLibrary :: SolverId -> Bool
     hasMainLibrary (PlannedId pid) =
