@@ -24,7 +24,7 @@ import Distribution.Version (mkVersion)
 
 import qualified Distribution.Solver.Types.ComponentDeps as CD
 import Distribution.Solver.Types.ComponentPlan
-import Distribution.Solver.Types.OptionalStanza (optStanzaSetFromList)
+import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaSetFromList)
 import Distribution.Solver.Types.ResolverPackage (ResolverPackage (..))
 import Distribution.Solver.Types.SolverId (SolverId (..))
 import Distribution.Solver.Types.SolverPackage (SolverPackage (..))
@@ -72,6 +72,18 @@ tests =
       let plan = expectPlan [pkg "str-impl" [strImplCabal] [], pkg "c" [customCabal] [("str-impl", [CD.ComponentSetup])]]
       nodeDepsIn plan (wholeKey "c") @?= [strImplKey]
       maybe [] nodeSetupDependencies (Graph.lookup (wholeKey "c") plan) @?= [strImplKey]
+  , testCase "a package built whole without its tests doesn't need what only they need" $ do
+      let withTests = expectWholePackage "c" customTestPkgs
+          withoutTests = wholePackageWithStanzas (optStanzaSetFromList []) withTests
+      plannedPackageLibDeps withTests @?= [strImplKey]
+      plannedPackageLibDeps withoutTests @?= []
+      map (componentName . fst) (plannedPackageComponents withoutTests) @?= [CLibName LMainLibName]
+  , testCase "a package built whole with the stanzas it has stays the same" $ do
+      let withTests = expectWholePackage "c" customTestPkgs
+      wholePackageWithStanzas (optStanzaSetFromList [TestStanzas, BenchStanzas]) withTests @?= withTests
+  , testCase "the roots of a plan are the nodes that nothing else needs" $
+      sort (componentPlanRoots (expectPlan [pkg "a" [aCabal] [], pkg "b" [bCabal "a"] [("a", [CD.ComponentLib])]]))
+        @?= sort [key "a" (CExeName (mkComponentNameOf "a-exe")), key "b" (CLibName LMainLibName)]
   , testCase "a dependency the solver chose nothing for is a problem" $
       case componentPlan True False buildPlatform compiler [pkg "b" [bCabal "a"] []] of
         Left (NoSolverChoice _ _ pn :| []) -> pn @?= mkPackageName "a"
@@ -116,6 +128,13 @@ tests =
       , pkg "q" [instCabal] [("p", [CD.ComponentLib]), ("str-impl", [CD.ComponentLib])]
       ]
     strImplKey = key "str-impl" (CLibName LMainLibName)
+    customTestPkgs =
+      [ pkg "str-impl" [strImplCabal] []
+      , withStanzas [TestStanzas] (pkg "c" [customTestCabal] [("str-impl", [CD.ComponentTest (mkComponentNameOf "c-test")])])
+      ]
+    expectWholePackage n pkgs = case Graph.lookup (wholeKey n) (expectPlan pkgs) of
+      Just (PlanWholePackage p) -> p
+      _ -> error ("no whole-package node for " ++ n)
     -- The instantiation of @p@ with @str-impl@'s @Str@, under the plan's
     -- deterministic ids.
     pInstKey =
@@ -173,6 +192,11 @@ pkg n cabalLines deps =
     gpd =
       fromMaybe (error ("can't parse the .cabal file of " ++ n)) $
         parseGenericPackageDescriptionMaybe (BS8.pack (unlines cabalLines))
+
+-- | The package with the solver's choice of test and benchmark stanzas.
+withStanzas :: [OptionalStanza] -> ResolverPackage () -> ResolverPackage ()
+withStanzas stanzas (Configured spkg) = Configured spkg{solverPkgStanzas = optStanzaSetFromList stanzas}
+withStanzas _ other = other
 
 -- | The package with the solver's choice of packages for its components'
 -- executable dependencies.
@@ -244,6 +268,26 @@ customCabal =
     , "custom-setup"
     , "  setup-depends: base"
     , "library"
+    , "  default-language: Haskell2010"
+    ]
+
+-- | A package @c@ with a Custom setup and a test suite that uses
+-- @str-impl@.
+customTestCabal :: String
+customTestCabal =
+  unlines
+    [ "cabal-version: 3.0"
+    , "name: c"
+    , "version: 1"
+    , "build-type: Custom"
+    , "custom-setup"
+    , "  setup-depends: base"
+    , "library"
+    , "  default-language: Haskell2010"
+    , "test-suite c-test"
+    , "  type: exitcode-stdio-1.0"
+    , "  main-is: Test.hs"
+    , "  build-depends: str-impl"
     , "  default-language: Haskell2010"
     ]
 

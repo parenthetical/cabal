@@ -40,6 +40,8 @@ module Distribution.Solver.Types.ComponentPlan
   , nodeSetupDependencies
   , planComponentId
   , packageComponentsInOrder
+  , componentPlanRoots
+  , wholePackageWithStanzas
 
     -- * Packages built whole
   , NotPerComponentReason (..)
@@ -81,7 +83,7 @@ import Distribution.PackageDescription.Configuration (finalizePD)
 import Distribution.Pretty (prettyShow)
 import Distribution.Solver.Types.ComponentDeps qualified as CD
 import Distribution.Solver.Types.InstSolverPackage (InstSolverPackage (..))
-import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), OptionalStanzaSet, optStanzaSetToList)
+import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), OptionalStanzaSet, optStanzaSetIntersection, optStanzaSetMember, optStanzaSetToList)
 import Distribution.Solver.Types.ResolverPackage (ResolverPackage (..))
 import Distribution.Solver.Types.SolverId (SolverId (..))
 import Distribution.Solver.Types.SolverPackage (SolverPackage (..))
@@ -190,6 +192,9 @@ data PlannedPackage = PlannedPackage
   -- ^ The libraries its components need.
   , plannedPackageExeDeps :: ![PlannedExeDependency]
   -- ^ The executables its components need.
+  , plannedPackageComponentDeps :: ![(ComponentName, [PlanNodeKey], [PlannedExeDependency])]
+  -- ^ Each component with the libraries and executables it needs.
+  -- 'plannedPackageLibDeps' and 'plannedPackageExeDeps' are their unions.
   , plannedPackageSetupDeps :: ![PlanNodeKey]
   -- ^ The libraries its setup script needs, by its @setup-depends@. Only a
   -- Custom or Hooks package compiles a setup script of its own.
@@ -304,6 +309,43 @@ packageComponentsInOrder plan pid =
       | PlanComponent c <- Graph.toList plan
       , plannedComponentPackage c == PlannedId pid
       ]
+
+-- | The nodes that no other node of the plan needs.
+componentPlanRoots :: ComponentPlan -> [PlanNodeKey]
+componentPlanRoots plan =
+  [k | node <- Graph.toList plan, let k = nodeKey node, k `Set.notMember` needed]
+  where
+    needed = Set.fromList (concatMap nodeNeighbors (Graph.toList plan))
+
+-- | A package built whole with only those of its test and benchmark stanzas
+-- that are in the given set, without what only the others need.
+wholePackageWithStanzas :: OptionalStanzaSet -> PlannedPackage -> PlannedPackage
+wholePackageWithStanzas stanzas p
+  | kept == plannedPackageStanzas p = p
+  | otherwise =
+      p
+        { plannedPackageStanzas = kept
+        , plannedPackageLibDeps = libDeps
+        , plannedPackageExeDeps = exeDeps
+        , plannedPackageComponentDeps = componentDeps
+        , plannedPackageLinked = Map.filterWithKey (\cn _ -> isKept cn) (plannedPackageLinked p)
+        , plannedPackageComponents = filter (isKept . componentName . fst) (plannedPackageComponents p)
+        }
+  where
+    kept = optStanzaSetIntersection stanzas (plannedPackageStanzas p)
+    componentDeps = [deps | deps@(cn, _, _) <- plannedPackageComponentDeps p, isKept cn]
+    (libDeps, exeDeps) = wholePackageDependencies componentDeps
+    isKept = \case
+      CTestName _ -> TestStanzas `optStanzaSetMember` kept
+      CBenchName _ -> BenchStanzas `optStanzaSetMember` kept
+      _ -> True
+
+-- | The union of its components' dependencies, in their order.
+wholePackageDependencies :: [(ComponentName, [PlanNodeKey], [PlannedExeDependency])] -> ([PlanNodeKey], [PlannedExeDependency])
+wholePackageDependencies componentDeps =
+  ( ordNub [k | (_, libs, _) <- componentDeps, k <- libs]
+  , ordNub [e | (_, _, exes) <- componentDeps, e <- exes]
+  )
 
 -- | Why did we fall-back to a per-package build, instead of using
 -- a per-component build?
@@ -483,8 +525,9 @@ componentPlan perComponent detailed platform comp pkgs =
                   , plannedPackageFlags = solverPkgFlags spkg
                   , plannedPackageStanzas = solverPkgStanzas spkg
                   , plannedPackageReasons = reasons
-                  , plannedPackageLibDeps = ordNub (concatMap (libKeys cp) (cpComponents cp))
-                  , plannedPackageExeDeps = ordNub (concatMap (exeDependencies cp) (cpComponents cp))
+                  , plannedPackageLibDeps = fst (wholePackageDependencies componentDeps)
+                  , plannedPackageExeDeps = snd (wholePackageDependencies componentDeps)
+                  , plannedPackageComponentDeps = componentDeps
                   , plannedPackageSetupDeps = setupKeys cp
                   , plannedPackageComponents = componentsInOrder cp
                   , plannedPackageLinked =
@@ -516,6 +559,7 @@ componentPlan perComponent detailed platform comp pkgs =
         spkg = cpSolverPackage cp
         pd = cpDescription cp
         sid = PlannedId (packageId spkg)
+        componentDeps = [(componentName c, libKeys cp c, exeDependencies cp c) | c <- cpComponents cp]
 
     -- The components of its own package that a component needs: the
     -- libraries it names in its build-depends, and the executables in its

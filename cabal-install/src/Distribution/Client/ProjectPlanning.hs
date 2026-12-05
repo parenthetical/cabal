@@ -68,6 +68,7 @@ module Distribution.Client.ProjectPlanning
   , TargetAction (..)
   , pruneInstallPlanToDependencies
   , CannotPruneDependencies (..)
+  , pruneComponentPlanToElaboratedPlan
 
     -- * Reading the component plan with elaboration's ids
   , renameConfiguredComponent
@@ -191,6 +192,7 @@ import Distribution.Solver.Types.ComponentPlan
   , componentPlan
   , packageComponentsInOrder
   , planComponentId
+  , wholePackageWithStanzas
   )
 import Distribution.Solver.Types.ConstraintSource
 import Distribution.Solver.Types.InstSolverPackage
@@ -3287,6 +3289,41 @@ pruneInstallPlanToTargets targetActionType perPkgTargetsMap elaboratedPlan =
     . setRootTargets targetActionType perPkgTargetsMap
     . InstallPlan.toList
     $ elaboratedPlan
+
+-- | The component plan of what an elaborated plan pruned by
+-- 'pruneInstallPlanToTargets' builds: the nodes of its units and what they
+-- need. A package built whole keeps only the stanzas that pruning left on.
+pruneComponentPlanToElaboratedPlan :: ElaboratedInstallPlan -> ComponentPlan -> ComponentPlan
+pruneComponentPlanToElaboratedPlan elaboratedPlan plan =
+  Graph.fromDistinctList (fromMaybe [] (Graph.closure withPrunedStanzas unitNodes))
+  where
+    units =
+      [ elab
+      | planUnit <- InstallPlan.toList elaboratedPlan
+      , elab <- case planUnit of
+          InstallPlan.Configured elab -> [elab]
+          InstallPlan.Installed elab -> [elab]
+          InstallPlan.PreExisting _ -> []
+      ]
+    -- An instantiation's unit isn't canonical; the closure reaches its node
+    -- from the units that use it.
+    unitNodes =
+      [ key
+      | elab <- units
+      , elabIsCanonical elab
+      , key <- case elabPkgOrComp elab of
+          ElabPackage _ -> [PlanNodeKey (PlannedId (elabPkgSourceId elab)) Nothing]
+          ElabComponent comp -> [PlanNodeKey (PlannedId (elabPkgSourceId elab)) (Just cn) | Just cn <- [compComponentName comp]]
+      , Graph.member key withPrunedStanzas
+      ]
+    stanzasOfWholePackages =
+      Map.fromList [(elabPkgSourceId elab, pkgStanzasEnabled pkg) | elab <- units, ElabPackage pkg <- [elabPkgOrComp elab]]
+    withPrunedStanzas = Graph.fromDistinctList (map pruneStanzas (Graph.toList plan))
+    pruneStanzas (PlanWholePackage p)
+      | PlannedId pid <- plannedPackageId p
+      , Just stanzas <- Map.lookup pid stanzasOfWholePackages =
+          PlanWholePackage (wholePackageWithStanzas stanzas p)
+    pruneStanzas node = node
 
 -- | This is a temporary data type, where we temporarily
 -- override the graph dependencies of an 'ElaboratedPackage',

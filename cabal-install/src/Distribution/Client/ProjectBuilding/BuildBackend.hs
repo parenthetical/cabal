@@ -75,7 +75,7 @@ import Distribution.Simple.Errors (CabalException (RawSystemStdout))
 import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
 import Distribution.Simple.Setup (ConfigFlags (..))
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, info, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
-import Distribution.Solver.Types.ComponentPlan (ComponentPlan)
+import Distribution.Solver.Types.ComponentPlan (ComponentPlan, ComponentPlanNode (..), PlanNodeKey, componentPlanRoots)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.System (Platform)
 import Distribution.Types.PkgconfigName (PkgconfigName)
@@ -102,7 +102,7 @@ buildUnitsWithBackend
   -> ElaboratedSharedConfig
   -> IO ()
 buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
-  | null resultUnits = return ()
+  | null sourceNodes = return ()
   | otherwise = do
       createDirectoryIfMissingVerbose verbosity True (takeDirectory (distBuildBackendResultLink distDirLayout))
       let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
@@ -111,7 +111,7 @@ buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
               { buildUnitsComponentPlan = componentPlan
               , buildUnitsPlan = requestPlan
               , buildUnitsSharedConfig = requestShared
-              , buildUnitsResultUnits = resultUnits
+              , buildUnitsRootNodes = componentPlanRoots componentPlan
               , buildUnitsResultLink = distBuildBackendResultLink distDirLayout
               }
           backendProcess =
@@ -120,8 +120,8 @@ buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
               , Process.std_in = Process.CreatePipe
               }
       info verbosity $
-        "Building " ++ show (length resultUnits) ++ " unit"
-          ++ (if length resultUnits == 1 then "" else "s")
+        "Building " ++ show (length sourceNodes) ++ " unit"
+          ++ (if length sourceNodes == 1 then "" else "s")
           ++ " with the build backend "
           ++ backend
       (exitCode, ()) <- rawSystemProcAction verbosity backendProcess $ \maybeStdin _ _ ->
@@ -132,10 +132,9 @@ buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
         ExitSuccess -> return ()
         ExitFailure code -> dieWithException verbosity $ BuildBackendFailed backend code
   where
-    resultUnits =
-      [ elabUnitId elab
-      | InstallPlan.Configured elab <- InstallPlan.toList plan
-      ]
+    sourceNodes = [node | node <- Graph.toList componentPlan, not (isPreExisting node)]
+    isPreExisting PlanPreExisting{} = True
+    isPreExisting _ = False
 
 -- | What cabal writes to the standard input of @PROGRAM install-executable@.
 -- For a symlink installation, the destination becomes a persistent link to
@@ -279,13 +278,14 @@ buildBackendProgramChoices projectConfig =
     shared = projectConfigShared projectConfig
 
 -- | What cabal writes to the standard input of @PROGRAM build-units@: the
--- component graph, the elaborated plan, the units to build, and the link that
--- keeps the build's result.
+-- component graph pruned to the command's targets, its roots, the elaborated
+-- plan, and the link that keeps the build's result. The backend builds the
+-- roots and what they need.
 data BuildUnitsRequest = BuildUnitsRequest
   { buildUnitsComponentPlan :: ComponentPlan
+  , buildUnitsRootNodes :: [PlanNodeKey]
   , buildUnitsPlan :: ElaboratedInstallPlan
   , buildUnitsSharedConfig :: ElaboratedSharedConfig
-  , buildUnitsResultUnits :: [UnitId]
   , buildUnitsResultLink :: FilePath
   }
   deriving (Generic)

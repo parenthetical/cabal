@@ -54,6 +54,7 @@ import Distribution.Client.ProjectPlanning
   ( ElaboratedInstallPlan
   , ElaboratedSharedConfig (..)
   , projectInstallDirTemplates
+  , pruneComponentPlanToElaboratedPlan
   )
 import Distribution.Client.ProjectPlanning.Types
   ( elabOrderExeDependencies
@@ -502,7 +503,7 @@ targetedRepl
           buildCtx =
             ProjectBuildContext
               { elaboratedPlanOriginal = elaboratedPlan
-              , componentPlan
+              , componentPlanToExecute = pruneComponentPlanToElaboratedPlan elaboratedPlan'' componentPlan
               , elaboratedPlanToExecute = elaboratedPlan''
               , elaboratedShared = elaboratedShared'
               , pkgsBuildStatus

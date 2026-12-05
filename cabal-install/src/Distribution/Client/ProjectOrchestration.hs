@@ -372,9 +372,9 @@ data ProjectBuildContext = ProjectBuildContext
   -- ^ This is the improved plan, before we select a plan subset based on
   -- the build targets, and before we do the dry-run. So this contains
   -- all packages in the project.
-  , componentPlan :: ComponentPlan
-  -- ^ The components and their dependencies before elaboration adds paths
-  -- and hashed unit ids.
+  , componentPlanToExecute :: ComponentPlan
+  -- ^ The components and their dependencies, before elaboration adds paths
+  -- and hashed unit ids, of what 'elaboratedPlanToExecute' builds.
   , elaboratedPlanToExecute :: ElaboratedInstallPlan
   -- ^ This is the 'elaboratedPlanOriginal' after we select a plan subset
   -- and do the dry-run phase to find out what is up-to or out-of date.
@@ -481,7 +481,7 @@ runProjectPreBuildPhase
     return
       ProjectBuildContext
         { elaboratedPlanOriginal = elaboratedPlan
-        , componentPlan
+        , componentPlanToExecute = pruneComponentPlanToElaboratedPlan elaboratedPlan'' componentPlan
         , elaboratedPlanToExecute = elaboratedPlan''
         , elaboratedShared
         , pkgsBuildStatus
@@ -521,7 +521,7 @@ runProjectBuildPhaseWithResult
         projectConfig
         distDirLayout
         (cabalStoreDirLayout cabalDirLayout)
-        componentPlan
+        componentPlanToExecute
         elaboratedPlanToExecute
         elaboratedShared
         pkgsBuildStatus
