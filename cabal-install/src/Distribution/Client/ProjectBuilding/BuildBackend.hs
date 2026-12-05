@@ -34,6 +34,7 @@
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
+  , BuildUnitsAnswer (..)
   , installExecutableWithBackend
   , InstallExecutableRequest (..)
   , UnitEnvironmentRequest (..)
@@ -86,12 +87,14 @@ import Distribution.Utils.Path (makeSymbolicPath)
 import Control.Monad.IO.Class (liftIO)
 import Distribution.Compat.Process (proc)
 import qualified System.Process as Process
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Map as Map
 import System.FilePath (makeRelative, takeDirectory, (</>))
 import System.IO (hClose)
 
--- | Build the plan's units with the backend. The result link then keeps them.
+-- | Build the plan's units with the backend, and return the build's result,
+-- or 'Nothing' when the plan has nothing to build.
 buildUnitsWithBackend
   :: Verbosity
   -> DistDirLayout
@@ -100,9 +103,9 @@ buildUnitsWithBackend
   -> ComponentPlan
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
-  -> IO ()
+  -> IO (Maybe FilePath)
 buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
-  | null sourceNodes = return ()
+  | null sourceNodes = return Nothing
   | otherwise = do
       createDirectoryIfMissingVerbose verbosity True (takeDirectory (distBuildBackendResultLink distDirLayout))
       let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
@@ -118,18 +121,20 @@ buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
             (proc backend ["build-units"])
               { Process.cwd = Just (distProjectRootDirectory distDirLayout)
               , Process.std_in = Process.CreatePipe
+              , Process.std_out = Process.CreatePipe
               }
       info verbosity $
         "Building " ++ show (length sourceNodes) ++ " unit"
           ++ (if length sourceNodes == 1 then "" else "s")
           ++ " with the build backend "
           ++ backend
-      (exitCode, ()) <- rawSystemProcAction verbosity backendProcess $ \maybeStdin _ _ ->
+      (exitCode, answer) <- rawSystemProcAction verbosity backendProcess $ \maybeStdin maybeStdout _ -> do
         for_ maybeStdin $ \stdinHandle -> do
           LBS.hPut stdinHandle (structuredEncode request)
           hClose stdinHandle
+        maybe (return LBS.empty) (fmap LBS.fromStrict . BS.hGetContents) maybeStdout
       case exitCode of
-        ExitSuccess -> return ()
+        ExitSuccess -> Just . buildUnitsResult <$> decodeBuildBackendAnswer verbosity backend answer
         ExitFailure code -> dieWithException verbosity $ BuildBackendFailed backend code
   where
     sourceNodes = [node | node <- Graph.toList componentPlan, not (isPreExisting node)]
@@ -293,6 +298,16 @@ data BuildUnitsRequest = BuildUnitsRequest
 instance Binary BuildUnitsRequest
 instance Structured BuildUnitsRequest
 
+-- | What @PROGRAM build-units@ writes to its standard output. The result
+-- stays while the cabal command runs.
+newtype BuildUnitsAnswer = BuildUnitsAnswer
+  { buildUnitsResult :: FilePath
+  }
+  deriving (Generic)
+
+instance Binary BuildUnitsAnswer
+instance Structured BuildUnitsAnswer
+
 -- | The host targets whose artifacts and environment cabal requests.
 data BuildBackendPurpose
   = BuildBackendTestBenchmark
@@ -303,15 +318,15 @@ instance Binary BuildBackendPurpose
 instance Structured BuildBackendPurpose
 
 -- | What cabal writes to the standard input of @PROGRAM unit-environment@:
--- the component graph and the elaborated plan, the result link of the build
--- that has the unit's dependencies, the unit whose targets cabal runs, the
+-- the component graph and the elaborated plan, the result of the build that
+-- has the unit's dependencies, the unit whose targets cabal runs, the
 -- targets' purpose, and the directory whose links keep the environment's
 -- paths alive.
 data UnitEnvironmentRequest = UnitEnvironmentRequest
   { unitEnvironmentComponentPlan :: ComponentPlan
   , unitEnvironmentPlan :: ElaboratedInstallPlan
   , unitEnvironmentSharedConfig :: ElaboratedSharedConfig
-  , unitEnvironmentResultLink :: FilePath
+  , unitEnvironmentResult :: FilePath
   , unitEnvironmentUnit :: UnitId
   , unitEnvironmentLinksDirectory :: FilePath
   , unitEnvironmentPurpose :: BuildBackendPurpose
@@ -410,17 +425,17 @@ readBuildBackendUnitEnvironment
   -> FilePath
   -- ^ The build backend.
   -> FilePath
-  -- ^ The result link of the build that has the unit's dependencies.
+  -- ^ The result of the build that has the unit's dependencies.
   -> ComponentPlan
   -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
   -> BuildBackendPurpose
   -> UnitId
   -> IO BuildBackendEnvironment
-readBuildBackendUnitEnvironment verbosity distDirLayout backend resultLink componentPlan plan shared purpose unitId = do
+readBuildBackendUnitEnvironment verbosity distDirLayout backend buildResult componentPlan plan shared purpose unitId = do
   createDirectoryIfMissingVerbose verbosity True (distBuildBackendUnitEnvironmentsDirectory distDirLayout)
   let (requestPlan, requestShared) = projectRelativePlan distDirLayout plan shared
-      request = UnitEnvironmentRequest componentPlan requestPlan requestShared resultLink unitId environmentDirectory purpose
+      request = UnitEnvironmentRequest componentPlan requestPlan requestShared buildResult unitId environmentDirectory purpose
   (output, errors, exitCode) <-
     rawSystemStdInOut
       verbosity

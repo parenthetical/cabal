@@ -48,8 +48,9 @@ import System.FilePath ((<.>), (</>))
 -- back to them.
 data BuildBackendResult
   = HostBuildBackendResult
-  | -- | The link that keeps the outputs of the program's build. Its
-    -- target has a link to each unit's installed files, by unit id.
+  | -- | A directory with a link to each unit's installed files, by unit id.
+    -- It's the result that @build-units@ returned, or the result link when
+    -- nothing was built.
     ProgramBuildBackendResult FilePath
 
 -- | The result of the backend's latest build, for a dry run.
@@ -149,11 +150,13 @@ programBuildBackend backend = operations
         { buildBackendStatus = \_ _ _ _ plan -> return (Map.fromList (map planUnitStatus (InstallPlan.toList plan)))
         , buildBackendBuild = \verbosity projectConfig distDirLayout _ componentPlan plan shared _ buildSettings -> do
             installDirTemplates <- projectInstallDirTemplates projectConfig
-            let result = ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout)
+            let latestResult = ProgramBuildBackendResult (distBuildBackendResultLink distDirLayout)
             if buildSettingOnlyDownload buildSettings
-              then return (Map.empty, result)
+              then return (Map.empty, latestResult)
               else do
-                buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
+                result <-
+                  maybe latestResult ProgramBuildBackendResult
+                    <$> buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
                 outcomes <-
                   runBuildBackendTargets
                     verbosity
@@ -166,14 +169,14 @@ programBuildBackend backend = operations
                     (programExecutable verbosity result shared)
                 return (outcomes, result)
         , buildBackendEnvironment = \verbosity result distDirLayout componentPlan plan shared purpose unitId ->
-            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResultLink result) componentPlan plan shared purpose unitId
+            readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResult result) componentPlan plan shared purpose unitId
         , buildBackendExecutable = \verbosity result _ _ shared elab component ->
             programExecutable verbosity result shared elab component
         , buildBackendExecutablePathsNeedBuild = True
         }
     programExecutable verbosity result shared elab component = do
       let executable =
-            programResultLink result </> prettyShow (elabUnitId elab) </> "bin"
+            programResult result </> prettyShow (elabUnitId elab) </> "bin"
               </> buildBackendExecutableName elab component <.> exeExtension (pkgConfigPlatform shared)
       exists <- doesFileExist executable
       unless exists $ dieWithException verbosity $ BuildBackendMissingExecutable backend executable
@@ -185,5 +188,5 @@ programBuildBackend backend = operations
           InstallPlan.Installed _ -> BuildStatusInstalled
           InstallPlan.Configured _ -> BuildStatusBuildBackend
       )
-    programResultLink (ProgramBuildBackendResult link) = link
-    programResultLink HostBuildBackendResult = error "programBuildBackend: the host backend's result"
+    programResult (ProgramBuildBackendResult path) = path
+    programResult HostBuildBackendResult = error "programBuildBackend: the host backend's result"
