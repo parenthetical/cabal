@@ -4591,7 +4591,7 @@ inplaceBinRoot layout config package =
 
 -- The list of non-pre-existing libraries without module holes, i.e. the
 -- main library and sub-libraries components of all the local packages in
--- the project that are dependencies of the components being built and that do
+-- the project that are dependencies of the unit being configured and that do
 -- not require instantiations or are instantiations.
 determineCoverageFor
   :: ElaboratedConfiguredPackage
@@ -4608,8 +4608,9 @@ determineCoverageFor configuredPkg plan =
             | shouldCoverPkg elab -> Just $ elabUnitId elab
           _ -> Nothing
       )
-    $ Graph.toList
-    $ InstallPlan.toGraph plan
+    -- Only the unit's own dependencies, so that its flags don't depend on
+    -- which other units the plan has, such as the targets of a command.
+    $ InstallPlan.dependencyClosure plan [elabUnitId configuredPkg]
   where
     libDeps = elabLibDependencies configuredPkg
     shouldCoverPkg elab@ElaboratedConfiguredPackage{elabModuleShape, elabPkgSourceId = pkgSID, elabLocalToProject} =
