@@ -551,6 +551,8 @@ instance Semigroup SavedConfig where
           , configCoverageFor = combine configCoverageFor
           , configIgnoreBuildTools = combine configIgnoreBuildTools
           , configBytecodeLib = combine configBytecodeLib
+          , configPackageFileList = combine configPackageFileList
+          , configPackageFiles = mempty
           }
         where
           combine = combine' savedConfigureFlags

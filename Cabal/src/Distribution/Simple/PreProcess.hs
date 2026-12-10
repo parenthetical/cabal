@@ -211,9 +211,10 @@ preprocessComponent pd comp lbi clbi isSrcDist verbosity handlers =
     builtinSuffixes = builtinHaskellSuffixes ++ builtinCSuffixes
     localHandlers bi = [(ext, h bi lbi clbi) | (ext, h) <- handlers]
     mbWorkDir = mbWorkDirLBI lbi
+    packageFiles = packageFilesLBI lbi
     i = interpretSymbolicPathLBI lbi -- See Note [Symbolic paths] in Distribution.Utils.Path
     pre dirs dir lhndlrs fp =
-      preprocessFile mbWorkDir dirs dir isSrcDist fp verbosity builtinSuffixes lhndlrs True
+      preprocessFile packageFiles mbWorkDir dirs dir isSrcDist fp verbosity builtinSuffixes lhndlrs True
     preProcessTest test =
       preProcessComponent
         (testBuildInfo test)
@@ -238,6 +239,7 @@ preprocessComponent pd comp lbi clbi isSrcDist verbosity handlers =
                  ]
       sequence_
         [ preprocessFile
+          packageFiles
           mbWorkDir
           sourceDirs
           outputDir
@@ -252,6 +254,7 @@ preprocessComponent pd comp lbi clbi isSrcDist verbosity handlers =
       -- Note we don't fail on missing in this case, because the main file
       -- may be generated later (i.e. by a test code generator)
       preprocessFile
+        packageFiles
         mbWorkDir
         (coerceSymbolicPath outputDir : hsSourceDirs bi)
         outputDir
@@ -269,7 +272,9 @@ preprocessComponent pd comp lbi clbi isSrcDist verbosity handlers =
 -- | Find the first extension of the file that exists, and preprocess it
 -- if required.
 preprocessFile
-  :: Maybe (SymbolicPath CWD (Dir Pkg))
+  :: PackageFiles
+  -- ^ how to find out whether a module's source exists
+  -> Maybe (SymbolicPath CWD (Dir Pkg))
   -- ^ package directory location
   -> [SymbolicPath Pkg (Dir Source)]
   -- ^ source directories
@@ -288,10 +293,10 @@ preprocessFile
   -> Bool
   -- ^ fail on missing file
   -> IO ()
-preprocessFile mbWorkDir searchLoc buildLoc forSDist baseFile verbosity builtinSuffixes handlers failOnMissing = do
+preprocessFile packageFiles mbWorkDir searchLoc buildLoc forSDist baseFile verbosity builtinSuffixes handlers failOnMissing = do
   -- look for files in the various source dirs with this module name
   -- and a file extension of a known preprocessor
-  psrcFiles <- findFileCwdWithExtension' mbWorkDir (map fst handlers) searchLoc baseFile
+  psrcFiles <- findPackageFileWithExtension' packageFiles mbWorkDir (map fst handlers) searchLoc baseFile
   case psrcFiles of
     -- no preprocessor file exists, look for an ordinary source file
     -- just to make sure one actually exists at all for this module.
@@ -304,7 +309,7 @@ preprocessFile mbWorkDir searchLoc buildLoc forSDist baseFile verbosity builtinS
     -- files generate source modules directly into the build dir without
     -- the rest of the build system being aware of it (somewhat dodgy)
     Nothing -> do
-      bsrcFiles <- findFileCwdWithExtension mbWorkDir builtinSuffixes (buildAsSrcLoc : searchLoc) baseFile
+      bsrcFiles <- findPackageFileWithExtension packageFiles mbWorkDir builtinSuffixes (buildAsSrcLoc : searchLoc) baseFile
       case (bsrcFiles, failOnMissing) of
         (Nothing, True) ->
           dieWithException verbosity $

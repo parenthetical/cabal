@@ -28,6 +28,7 @@ module Distribution.Simple.LocalBuildInfo
   , progSuffix
   , interpretSymbolicPathLBI
   , mbWorkDirLBI
+  , packageFilesLBI
   , absoluteWorkingDirLBI
   , buildWays
 
@@ -72,6 +73,7 @@ module Distribution.Simple.LocalBuildInfo
 import Distribution.Compat.Prelude
 
 import qualified Data.Map as Map
+import qualified Data.Set as Set
 import Prelude ()
 
 import Distribution.Types.Component
@@ -104,6 +106,7 @@ import Distribution.Simple.Utils
 import Distribution.Utils.Path
 
 import Data.List (stripPrefix)
+import System.FilePath (normalise)
 import qualified System.Directory as Directory
   ( canonicalizePath
   , doesDirectoryExist
@@ -149,6 +152,13 @@ componentBuildDir lbi clbi =
 interpretSymbolicPathLBI :: LocalBuildInfo -> SymbolicPathX allowAbsolute Pkg to -> FilePath
 interpretSymbolicPathLBI lbi =
   interpretSymbolicPath (mbWorkDirLBI lbi)
+
+packageFilesLBI :: LocalBuildInfo -> PackageFiles
+packageFilesLBI lbi =
+  maybe
+    PackageFilesOnDisk
+    (PackageFilesListed . Set.fromList . map normalise)
+    (configPackageFiles (configFlags lbi))
 
 -- | Retrieve an optional working directory from 'LocalBuildInfo'.
 mbWorkDirLBI :: LocalBuildInfo -> Maybe (SymbolicPath CWD (Dir Pkg))

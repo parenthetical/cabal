@@ -4125,6 +4125,8 @@ setupHsConfigureFlags
       configUseResponseFiles = mempty
       configAllowDependingOnPrivateLibs = Flag $ not $ libraryVisibilitySupported pkgConfigCompiler
       configIgnoreBuildTools = mempty
+      configPackageFileList = mempty
+      configPackageFiles = mempty
 
       cidToGivenComponent :: ConfiguredId -> GivenComponent
       cidToGivenComponent (ConfiguredId srcid mb_cn cid) = GivenComponent (packageName srcid) ln cid

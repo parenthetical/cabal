@@ -126,6 +126,10 @@ module Distribution.Simple.Utils
   , findFileCwdWithExtension
   , findFileWithExtension'
   , findFileCwdWithExtension'
+  , PackageFiles (..)
+  , findPackageFile
+  , findPackageFileWithExtension
+  , findPackageFileWithExtension'
   , findAllFilesWithExtension
   , findAllFilesCwdWithExtension
   , findModuleFileEx
@@ -250,6 +254,7 @@ import Data.Typeable
 import Control.Concurrent (threadDelay)
 import qualified Control.Exception as Exception
 import Data.Kind
+import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import qualified Data.Version as DV
 import Distribution.Compat.Process (proc)
@@ -1366,9 +1371,38 @@ findFileCwd
   -> RelativePath searchDir File
   -- ^ File Name
   -> IO (SymbolicPathX allowAbsolute Pkg File)
-findFileCwd verbosity what mbWorkDir searchPath fileName =
-  findFirstFile
-    (interpretSymbolicPath mbWorkDir)
+findFileCwd verbosity = findPackageFile verbosity PackageFilesOnDisk
+
+-- | How a command finds out whether a file of the package exists.
+data PackageFiles
+  = -- | It's in the package directory.
+    PackageFilesOnDisk
+  | -- | It's in the package directory or in this list of the package's
+    -- files, with paths relative to the package directory. A command
+    -- that only names a file finds it in the list.
+    PackageFilesListed (Set.Set FilePath)
+
+packageFileExists :: PackageFiles -> Maybe (SymbolicPath CWD (Dir Pkg)) -> SymbolicPathX allowAbsolute Pkg File -> IO Bool
+packageFileExists packageFiles mbWorkDir path = do
+  onDisk <- doesFileExist (interpretSymbolicPath mbWorkDir path)
+  return $
+    onDisk || case packageFiles of
+      PackageFilesOnDisk -> False
+      PackageFilesListed listed -> FilePath.normalise (getSymbolicPath path) `Set.member` listed
+
+-- | 'findFileCwd' with the given 'PackageFiles'.
+findPackageFile
+  :: forall searchDir allowAbsolute
+   . Verbosity
+  -> PackageFiles
+  -> WhatToFind
+  -> Maybe (SymbolicPath CWD (Dir Pkg))
+  -> [SymbolicPathX allowAbsolute Pkg (Dir searchDir)]
+  -> RelativePath searchDir File
+  -> IO (SymbolicPathX allowAbsolute Pkg File)
+findPackageFile verbosity packageFiles what mbWorkDir searchPath fileName =
+  findFirstFileWith
+    (packageFileExists packageFiles mbWorkDir)
     [ path </> fileName
     | path <- dirs
     ]
@@ -1466,25 +1500,48 @@ findFileCwdWithExtension'
   -> [SymbolicPathX allowAbsolute Pkg (Dir searchDir)]
   -> RelativePath searchDir File
   -> IO (Maybe (SymbolicPathX allowAbsolute Pkg (Dir searchDir), RelativePath searchDir File))
-findFileCwdWithExtension' cwd extensions searchPath baseName =
-  findFirstFile
-    (uncurry mkPath)
+findFileCwdWithExtension' = findPackageFileWithExtension' PackageFilesOnDisk
+
+-- | 'findFileCwdWithExtension' with the given 'PackageFiles'.
+findPackageFileWithExtension
+  :: forall searchDir allowAbsolute
+   . PackageFiles
+  -> Maybe (SymbolicPath CWD (Dir Pkg))
+  -> [Suffix]
+  -> [SymbolicPathX allowAbsolute Pkg (Dir searchDir)]
+  -> RelativePath searchDir File
+  -> IO (Maybe (SymbolicPathX allowAbsolute Pkg File))
+findPackageFileWithExtension packageFiles cwd extensions searchPath baseName =
+  fmap (uncurry (</>))
+    <$> findPackageFileWithExtension' packageFiles cwd extensions searchPath baseName
+
+-- | 'findFileCwdWithExtension'' with the given 'PackageFiles'.
+findPackageFileWithExtension'
+  :: forall searchDir allowAbsolute
+   . PackageFiles
+  -> Maybe (SymbolicPath CWD (Dir Pkg))
+  -> [Suffix]
+  -> [SymbolicPathX allowAbsolute Pkg (Dir searchDir)]
+  -> RelativePath searchDir File
+  -> IO (Maybe (SymbolicPathX allowAbsolute Pkg (Dir searchDir), RelativePath searchDir File))
+findPackageFileWithExtension' packageFiles cwd extensions searchPath baseName =
+  findFirstFileWith
+    (packageFileExists packageFiles cwd . uncurry (</>))
     [ (path, baseName <.> ext)
     | path <- ordNub searchPath
     , Suffix ext <- ordNub extensions
     ]
-  where
-    mkPath :: SymbolicPathX allowAbsolute Pkg (Dir searchDir) -> RelativePath searchDir File -> FilePath
-    mkPath base file =
-      interpretSymbolicPath cwd (base </> file)
 
 findFirstFile :: (a -> FilePath) -> [a] -> IO (Maybe a)
-findFirstFile file = findFirst
+findFirstFile file = findFirstFileWith (doesFileExist . file)
+
+findFirstFileWith :: (a -> IO Bool) -> [a] -> IO (Maybe a)
+findFirstFileWith exists = findFirst
   where
     findFirst [] = return Nothing
     findFirst (x : xs) = do
-      exists <- doesFileExist (file x)
-      if exists
+      found <- exists x
+      if found
         then return (Just x)
         else findFirst xs
 

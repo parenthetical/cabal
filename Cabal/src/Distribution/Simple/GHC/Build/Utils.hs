@@ -35,6 +35,7 @@ import System.FilePath
 -- @main-is@, and found in @hs-source-dirs@ -- yes, even when @main-is@ is not a Haskell file).
 findExecutableMain
   :: Verbosity
+  -> PackageFiles
   -> Maybe (SymbolicPath CWD (Dir Pkg))
   -> SymbolicPath Pkg (Dir build)
   -- ^ Build directory
@@ -42,9 +43,10 @@ findExecutableMain
   -- ^ The build info and module path of an executable-like component (Exe, Test, Bench)
   -> IO (SymbolicPath Pkg File)
   -- ^ The path to the main source file.
-findExecutableMain verbosity mbWorkDir buildDir (bnfo, modPath) =
-  findFileCwd
+findExecutableMain verbosity packageFiles mbWorkDir buildDir (bnfo, modPath) =
+  findPackageFile
     verbosity
+    packageFiles
     FindHaskellSourceFile
     mbWorkDir
     (coerceSymbolicPath buildDir : hsSourceDirs bnfo)

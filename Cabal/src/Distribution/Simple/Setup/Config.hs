@@ -232,6 +232,12 @@ data ConfigFlags = ConfigFlags
   -- ^ When this flag is set, all tools declared in `build-tool`s and
   -- `build-tool-depends` will be ignored. This allows a Cabal package with
   -- build-tool-dependencies to be built even if the tool is not found.
+  , configPackageFileList :: Flag FilePath
+  -- ^ A file listing the package's files, one path per line, relative to
+  -- the package directory. File lookups also accept a listed file that
+  -- isn't on disk.
+  , configPackageFiles :: Maybe [FilePath]
+  -- ^ The paths in 'configPackageFileList', which configure reads.
   }
   deriving (Generic, Read, Show)
   deriving (Semigroup, Monoid) via Generically ConfigFlags
@@ -326,6 +332,8 @@ instance Eq ConfigFlags where
       && equal configAllowDependingOnPrivateLibs
       && equal configCoverageFor
       && equal configIgnoreBuildTools
+      && equal configPackageFileList
+      && equal configPackageFiles
     where
       equal f = on (==) f a b
 
@@ -877,6 +885,15 @@ configureOptions showOrParseArgs =
           configIgnoreBuildTools
           (\v flags -> flags{configIgnoreBuildTools = v})
           trueArg
+       , option
+          ""
+          ["package-files"]
+          ( "A file that lists the package's files, a path per line, for a "
+              ++ "package directory that doesn't have all of them"
+          )
+          configPackageFileList
+          (\v flags -> flags{configPackageFileList = v})
+          (reqArg' "FILE" Flag flagToList)
        ]
   where
     liftInstallDirs =

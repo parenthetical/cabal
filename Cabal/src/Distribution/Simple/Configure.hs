@@ -1149,9 +1149,13 @@ configurePackage verbHandles cfg lbc0 pkg_descr00 flags enabled comp platform pa
         defaultDirs
         (configInstallDirs cfg)
     lbc = lbc0{LBC.withPrograms = programDb2}
+  -- The list file and the paths in it are relative to the package directory.
+  packageFiles <- for (flagToMaybe (configPackageFileList cfg)) $ \listFile ->
+    lines <$> readFile (interpretSymbolicPath (flagToMaybe (configWorkingDir cfg)) (makeSymbolicPath listFile :: SymbolicPath Pkg File))
+  let
     pbd =
       LBC.PackageBuildDescr
-        { configFlags = cfg
+        { configFlags = cfg{configPackageFiles = packageFiles}
         , flagAssignment = flags
         , componentEnabledSpec = enabled
         , compiler = comp

@@ -441,7 +441,7 @@ componentInputs buildTargetDir verbHandles pkg_descr pbci =
     clbi = buildCLBI pbci
     mbWorkDir = mbWorkDirLBI $ localBuildInfo pbci
     exeLikeInputs bnfo modulePath = liftIO $ do
-      main <- findExecutableMain verbosity mbWorkDir buildTargetDir (bnfo, modulePath)
+      main <- findExecutableMain verbosity (packageFilesLBI (localBuildInfo pbci)) mbWorkDir buildTargetDir (bnfo, modulePath)
       let mainModName = exeMainModuleName bnfo
           otherModNames = otherModules bnfo
 
