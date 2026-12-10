@@ -150,7 +150,7 @@ listPackageSources verbosity cwd pkg_descr0 pps = do
 
 -- | A variant of 'listPackageSources' with configurable 'die'.
 --
--- /Note:/ may still 'die' directly. For example on missing include file.
+-- /Note:/ may still 'die' directly when the @.cabal@ file is missing.
 --
 -- Since @3.4.0.0
 listPackageSourcesWithDie
@@ -205,17 +205,18 @@ listPackageSources' verbosity rip mbWorkDir pkg_descr pps =
         . withAllExe
         $ \Executable{modulePath = mainPath, buildInfo = exeBi} -> do
           biSrcs <- allSourcesBuildInfo verbosity rip mbWorkDir exeBi pps []
-          mainSrc <- findMainExeFile verbosity mbWorkDir exeBi pps mainPath
-          return (mainSrc : biSrcs)
+          mainSrc <- findMainExeFile verbosity rip mbWorkDir exeBi pps mainPath
+          return (mainSrc ++ biSrcs)
     , -- Foreign library sources
       fmap concat
         . withAllFLib
         $ \flib@(ForeignLib{foreignLibBuildInfo = flibBi}) -> do
           biSrcs <- allSourcesBuildInfo verbosity rip mbWorkDir flibBi pps []
           defFiles <-
-            traverse
-              (findModDefFile verbosity mbWorkDir flibBi pps)
-              (foreignLibModDefFile flib)
+            concat
+              <$> traverse
+                (findModDefFile verbosity rip mbWorkDir flibBi pps)
+                (foreignLibModDefFile flib)
           return (defFiles ++ biSrcs)
     , -- Test suites sources.
       fmap concat
@@ -225,8 +226,8 @@ listPackageSources' verbosity rip mbWorkDir pkg_descr pps =
           case testInterface t of
             TestSuiteExeV10 _ mainPath -> do
               biSrcs <- allSourcesBuildInfo verbosity rip mbWorkDir bi pps []
-              srcMainFile <- findMainExeFile verbosity mbWorkDir bi pps mainPath
-              return (srcMainFile : biSrcs)
+              srcMainFile <- findMainExeFile verbosity rip mbWorkDir bi pps mainPath
+              return (srcMainFile ++ biSrcs)
             TestSuiteLibV09 _ m ->
               allSourcesBuildInfo verbosity rip mbWorkDir bi pps [m]
             TestSuiteUnsupported tp ->
@@ -239,8 +240,8 @@ listPackageSources' verbosity rip mbWorkDir pkg_descr pps =
           case benchmarkInterface bm of
             BenchmarkExeV10 _ mainPath -> do
               biSrcs <- allSourcesBuildInfo verbosity rip mbWorkDir bi pps []
-              srcMainFile <- findMainExeFile verbosity mbWorkDir bi pps mainPath
-              return (srcMainFile : biSrcs)
+              srcMainFile <- findMainExeFile verbosity rip mbWorkDir bi pps mainPath
+              return (srcMainFile ++ biSrcs)
             BenchmarkUnsupported tp ->
               rip verbosity $ UnsupportedBenchMark (show tp)
     , -- Data files.
@@ -279,9 +280,10 @@ listPackageSources' verbosity rip mbWorkDir pkg_descr pps =
               incls = filter (`notElem` autogenIncludes bi) (installIncludes bi)
               -- Only search the source tree; don't include generated files.
               relincdirs = sameDirectory : mapMaybe symbolicPathRelative_maybe (includeDirs bi)
-          traverse
-            (fmap relativeSymbolicPath . findFileCwd verbosity FindIncludeFile mbWorkDir relincdirs)
-            incls
+          concat
+            <$> traverse
+              (fmap (map relativeSymbolicPath) . findSourceFile verbosity rip FindIncludeFile mbWorkDir relincdirs)
+              incls
     , -- Setup script, if it exists.
       maybe [] (\f -> [makeSymbolicPath f]) <$> findSetupFile cwd
     , -- SetupHooks script, if it exists.
@@ -363,17 +365,40 @@ maybeCreateDefaultSetupScript targetDir = do
           , "main = defaultMain"
           ]
 
+-- | Find a file of the package in a search path. A missing file goes to the
+-- 'die'' alternative, so a caller that lists the files it finds can skip it.
+findSourceFile
+  :: Verbosity
+  -> (forall res. Verbosity -> CabalException -> IO [res])
+  -- ^ 'die'' alternative
+  -> WhatToFind
+  -> Maybe (SymbolicPath CWD (Dir Pkg))
+  -- ^ working directory
+  -> [SymbolicPathX allowAbsolute Pkg (Dir searchDir)]
+  -- ^ search directories
+  -> RelativePath searchDir File
+  -> IO [SymbolicPathX allowAbsolute Pkg File]
+findSourceFile verbosity rip what mbWorkDir searchPath fileName = do
+  found <- findFirstFile (interpretSymbolicPath mbWorkDir) [dir </> fileName | dir <- searchDirs]
+  case found of
+    Just file -> return [file]
+    Nothing -> rip verbosity $ FindFile what (getSymbolicPath fileName) (map (interpretSymbolicPath mbWorkDir) searchDirs)
+  where
+    searchDirs = ordNub searchPath
+
 -- | Find the main executable file.
 findMainExeFile
   :: Verbosity
+  -> (forall res. Verbosity -> CabalException -> IO [res])
+  -- ^ 'die'' alternative
   -> Maybe (SymbolicPath CWD (Dir Pkg))
   -- ^ working directory
   -> BuildInfo
   -> [PPSuffixHandler]
   -> RelativePath Source File
   -- ^ main-is
-  -> IO (SymbolicPath Pkg File)
-findMainExeFile verbosity cwd exeBi pps mainPath = do
+  -> IO [SymbolicPath Pkg File]
+findMainExeFile verbosity rip cwd exeBi pps mainPath = do
   ppFile <-
     findFileCwdWithExtension
       cwd
@@ -382,27 +407,31 @@ findMainExeFile verbosity cwd exeBi pps mainPath = do
       (dropExtensionsSymbolicPath mainPath)
   case ppFile of
     Nothing ->
-      findFileCwd
+      findSourceFile
         verbosity
+        rip
         FindHaskellSourceFile
         cwd
         (hsSourceDirs exeBi)
         mainPath
-    Just pp -> return pp
+    Just pp -> return [pp]
 
 -- | Find a module definition file
 --
 -- TODO: I don't know if this is right
 findModDefFile
   :: Verbosity
+  -> (forall res. Verbosity -> CabalException -> IO [res])
+  -- ^ 'die'' alternative
   -> Maybe (SymbolicPath CWD (Dir Pkg))
   -> BuildInfo
   -> [PPSuffixHandler]
   -> RelativePath Source File
-  -> IO (SymbolicPath Pkg File)
-findModDefFile verbosity cwd flibBi _pps modDefPath =
-  findFileCwd
+  -> IO [SymbolicPath Pkg File]
+findModDefFile verbosity rip cwd flibBi _pps modDefPath =
+  findSourceFile
     verbosity
+    rip
     FindModuleDefFile
     cwd
     (sameDirectory : hsSourceDirs flibBi)
