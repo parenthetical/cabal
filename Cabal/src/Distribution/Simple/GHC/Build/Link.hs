@@ -24,7 +24,6 @@ import Distribution.Pretty
 import Distribution.Simple.Build.Inputs
 import Distribution.Simple.BuildPaths
 import Distribution.Simple.Compiler
-import Distribution.Simple.Errors
 import Distribution.Simple.GHC.Build.Modules
 import Distribution.Simple.GHC.Build.Utils
   ( exeMainModuleName
@@ -36,6 +35,7 @@ import Distribution.Simple.GHC.Build.Utils
   , withDynFLib
   )
 import Distribution.Simple.GHC.ImplInfo
+import Distribution.Simple.GHC.ReplCall (ReplCall (..), replCallUnitArguments, writeReplCall)
 import qualified Distribution.Simple.GHC.Internal as Internal
 import Distribution.Simple.LocalBuildInfo
 import qualified Distribution.Simple.PackageIndex as PackageIndex
@@ -718,8 +718,9 @@ hasThreaded bi = Text.pack "-threaded" `elem` ghc
   where
     PerCompilerFlavor ghc _ = options bi
 
--- | Load a target component into a repl, or write to disk a script which runs
--- GHCi with the GHC options Cabal elaborated to load the component interactively.
+-- | Load a target component into a repl, write to disk a script which runs
+-- GHCi with the GHC options Cabal elaborated to load the component
+-- interactively, or write the call as a 'ReplCall'.
 runReplOrWriteFlags
   :: ConfiguredProgram
   -> VerbosityHandles
@@ -739,8 +740,31 @@ runReplOrWriteFlags ghcProg verbHandles lbi rflags ghcOpts pkg_name target =
       mbWorkDir = mbWorkDirLBI lbi
       verbosity = mkVerbosity verbHandles (fromFlag $ setupVerbosity common)
       tempFileOptions = commonSetupTempFileOptions common
-   in case replOptionsFlagOutput (replReplOptions rflags) of
-        NoFlag -> do
+      getOpenModName (OpenModule _ mn) = Just mn
+      getOpenModName (OpenModuleVar{}) = Nothing
+      replCall =
+        ReplCall
+          { replCallGhc =
+              GhcCall
+                { ghcCallProgram = ghcProg
+                , ghcCallCompiler = comp
+                , ghcCallPlatform = platform
+                , ghcCallOptions = ghcOpts
+                }
+          , replCallDistDirectory = getSymbolicPath (fromFlagOrDefault defaultDistPref (replDistPref rflags))
+          , replCallPackageName = pkg_name
+          , replCallComponentName = cname
+          , replCallReexportedModules =
+              [ (from_mn, to_mn)
+              | LibComponentLocalBuildInfo{componentExposedModules = exposed_mods} <- [clbi]
+              , IPI.ExposedModule to_mn (Just m) <- exposed_mods
+              , Just from_mn <- [getOpenModName m]
+              ]
+          , replCallHiddenModules = otherModules bi
+          }
+   in case (replWriteCallFile rflags, replOptionsFlagOutput (replReplOptions rflags)) of
+        (Flag file, _) -> writeReplCall file replCall
+        (NoFlag, NoFlag) -> do
           -- If a specific GHC implementation is specified, use it
           runReplProgram
             (flagToMaybe $ replWithRepl (replReplOptions rflags))
@@ -751,35 +775,8 @@ runReplOrWriteFlags ghcProg verbHandles lbi rflags ghcOpts pkg_name target =
             platform
             mbWorkDir
             ghcOpts
-        Flag out_dir -> do
-          let uid = componentUnitId clbi
-              this_unit = prettyShow uid
-              getOpenModName (OpenModule _ mn) = Just mn
-              getOpenModName (OpenModuleVar{}) = Nothing
-              reexported_modules =
-                [ (from_mn, to_mn) | LibComponentLocalBuildInfo{componentExposedModules = exposed_mods} <- [clbi], IPI.ExposedModule to_mn (Just m) <- exposed_mods, Just from_mn <- [getOpenModName m]
-                ]
-              renderReexportedModule (from_mn, to_mn)
-                | reexportedAsSupported comp =
-                    pure $ prettyShow from_mn ++ " as " ++ prettyShow to_mn
-                | otherwise =
-                    if from_mn == to_mn
-                      then pure $ prettyShow to_mn
-                      else dieWithException verbosity (MultiReplDoesNotSupportComplexReexportedModules pkg_name cname)
-              hidden_modules = otherModules bi
-              render_extra_opts = do
-                rexp_mods <- mapM renderReexportedModule reexported_modules
-                pure $
-                  concat $
-                    [ ["-this-package-name", prettyShow pkg_name]
-                    , case mbWorkDir of
-                        Nothing -> []
-                        Just wd -> ["-working-dir", getSymbolicPath wd]
-                    ]
-                      ++ [ ["-reexported-module", m] | m <- rexp_mods
-                         ]
-                      ++ [ ["-hidden-module", prettyShow m] | m <- hidden_modules
-                         ]
+        (NoFlag, Flag out_dir) -> do
+          let this_unit = prettyShow (componentUnitId clbi)
           -- Create "paths" subdirectory if it doesn't exist. This is where we write
           -- information about how the PATH was augmented.
           createDirectoryIfMissing False (out_dir </> "paths")
@@ -787,15 +784,12 @@ runReplOrWriteFlags ghcProg verbHandles lbi rflags ghcOpts pkg_name target =
           writeFileAtomic (out_dir </> "paths" </> this_unit) (encode ghcProg)
           -- Write out options for this component into a file ready for loading into
           -- the multi-repl
-          extra_opts <- render_extra_opts
+          unitArguments <-
+            either (dieWithException verbosity) return $
+              replCallUnitArguments (getSymbolicPath <$> mbWorkDir) replCall
           writeFileAtomic (out_dir </> this_unit) $
             toUTF8LBS $
-              escapeArgs $
-                extra_opts
-                  ++ map
-                    Text.unpack
-                    (renderGhcOptions comp platform (ghcOpts{ghcOptMode = NoFlag}))
-                  ++ programOverrideArgs ghcProg
+              escapeArgs unitArguments
 
 replNoLoad :: Ord a => ReplOptions -> NubListR a -> NubListR a
 replNoLoad replFlags l

@@ -227,6 +227,9 @@ buildingWhatExtraSources = \case
   BuildNormal flags
     | Flag file <- buildExtraSourceCommandsFile flags -> WriteExtraSourceCommands file
     | fromFlagOrDefault False (buildExtraSourcesBuilt flags) -> UseBuiltExtraSources
+  -- The written GHCi call names the objects; whoever runs it builds them.
+  BuildRepl flags
+    | Flag _ <- replWriteCallFile flags -> UseBuiltExtraSources
   _ -> CompileExtraSources
 
 -- | The compiler call for one extra source in one way, as

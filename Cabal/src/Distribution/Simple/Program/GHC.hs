@@ -15,6 +15,8 @@ module Distribution.Simple.Program.GHC
   , GhcCall (..)
   , ghcCallArguments
   , ghcCallArgumentsWith
+  , GhcOptionsPathKind (..)
+  , mapGhcOptionsPaths
   , GhcFeature (..)
   , ghcFeatureFlag
   , detectGhcFeatures
@@ -706,6 +708,49 @@ data GhcCall = GhcCall
 
 instance Binary GhcCall
 instance Structured GhcCall
+
+-- | Whether a path of 'GhcOptions' names a directory that GHC writes its
+-- outputs to, or something that GHC reads.
+data GhcOptionsPathKind
+  = GhcOutputPath
+  | GhcInputPath
+  deriving (Eq, Show)
+
+-- | Change each path of the options, except the package databases, by
+-- its kind. Paths inside 'ghcOptExtra' and the other textual options stay.
+mapGhcOptionsPaths :: (GhcOptionsPathKind -> FilePath -> FilePath) -> GhcOptions -> GhcOptions
+mapGhcOptionsPaths change opts =
+  opts
+    { ghcOptInputFiles = symbolicPaths GhcInputPath (ghcOptInputFiles opts)
+    , ghcOptInputScripts = symbolicPaths GhcInputPath (ghcOptInputScripts opts)
+    , ghcOptOutputFile = fmap (symbolicPath GhcOutputPath) (ghcOptOutputFile opts)
+    , ghcOptOutputDynFile = fmap (change GhcOutputPath) (ghcOptOutputDynFile opts)
+    , ghcOptSourcePath = symbolicPaths GhcInputPath (ghcOptSourcePath opts)
+    , ghcOptUnitFiles = map (change GhcInputPath) (ghcOptUnitFiles opts)
+    , ghcOptLinkLibPath = symbolicPaths GhcInputPath (ghcOptLinkLibPath opts)
+    , ghcOptLinkFrameworkDirs = symbolicPaths GhcInputPath (ghcOptLinkFrameworkDirs opts)
+    , ghcOptLinkModDefFiles = overNubListR (map (change GhcInputPath)) (ghcOptLinkModDefFiles opts)
+    , ghcOptCppIncludePath = symbolicPaths GhcInputPath (ghcOptCppIncludePath opts)
+    , ghcOptCppIncludes = symbolicPaths GhcInputPath (ghcOptCppIncludes opts)
+    , ghcOptFfiIncludes = overNubListR (map (change GhcInputPath)) (ghcOptFfiIncludes opts)
+    , ghcOptCcProgram = fmap (change GhcInputPath) (ghcOptCcProgram opts)
+    , ghcOptGppProgram = fmap (change GhcInputPath) (ghcOptGppProgram opts)
+    , ghcOptHPCDir = fmap (symbolicPath GhcOutputPath) (ghcOptHPCDir opts)
+    , ghcOptGHCiScripts = map (change GhcInputPath) (ghcOptGHCiScripts opts)
+    , ghcOptHiDir = fmap (symbolicPath GhcOutputPath) (ghcOptHiDir opts)
+    , ghcOptHieDir = fmap (symbolicPath GhcOutputPath) (ghcOptHieDir opts)
+    , ghcOptObjDir = fmap (symbolicPath GhcOutputPath) (ghcOptObjDir opts)
+    , ghcOptOutputDir = fmap (symbolicPath GhcOutputPath) (ghcOptOutputDir opts)
+    , ghcOptStubDir = fmap (symbolicPath GhcOutputPath) (ghcOptStubDir opts)
+    , ghcOptBytecodeDir = fmap (symbolicPath GhcOutputPath) (ghcOptBytecodeDir opts)
+    , ghcOptRPaths = overNubListR (map (change GhcInputPath)) (ghcOptRPaths opts)
+    , ghcOptExtraPath = symbolicPaths GhcInputPath (ghcOptExtraPath opts)
+    }
+  where
+    symbolicPath :: GhcOptionsPathKind -> SymbolicPath Pkg to -> SymbolicPath Pkg to
+    symbolicPath kind = makeSymbolicPath . change kind . getSymbolicPath
+    symbolicPaths :: GhcOptionsPathKind -> NubListR (SymbolicPath Pkg to) -> NubListR (SymbolicPath Pkg to)
+    symbolicPaths kind = overNubListR (map (symbolicPath kind))
 
 -- | The arguments that 'runGHC' passes to the program for the call.
 ghcCallArguments :: GhcCall -> [String]

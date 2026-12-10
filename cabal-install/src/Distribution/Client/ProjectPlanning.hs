@@ -4264,6 +4264,7 @@ setupHsReplFlags _ sharedConfig common =
     , replProgramArgs = mempty -- unused, set at configure time
     , replReload = mempty -- only used as callback from repl
     , replReplOptions = pkgConfigReplOptions sharedConfig -- runtime override for repl flags
+    , replWriteCallFile = mempty
     }
 
 setupHsReplArgs :: ElaboratedConfiguredPackage -> [String]

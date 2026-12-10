@@ -93,6 +93,9 @@ data ReplFlags = ReplFlags
   , replProgramArgs :: [(String, [String])]
   , replReload :: Flag Bool
   , replReplOptions :: ReplOptions
+  , replWriteCallFile :: Flag FilePath
+  -- ^ Write the component's GHCi call to this file as a @ReplCall@ instead
+  -- of starting GHCi, and don't compile the extra sources.
   }
   deriving (Show, Generic)
   deriving (Semigroup, Monoid) via Generically ReplFlags
@@ -108,6 +111,7 @@ defaultReplFlags =
     , replProgramArgs = []
     , replReload = Flag False
     , replReplOptions = mempty
+    , replWriteCallFile = NoFlag
     }
 
 replCommand :: ProgramDb -> CommandUI ReplFlags
@@ -191,6 +195,17 @@ replCommand progDb =
                     trueArg
                 ]
               _ -> []
+            ++ [ option
+                  ""
+                  ["write-repl-call"]
+                  ( "Write the binary ReplCall record of the component's GHCi "
+                      ++ "call to this file instead of starting GHCi, without "
+                      ++ "compiling the extra sources"
+                  )
+                  replWriteCallFile
+                  (\v flags -> flags{replWriteCallFile = v})
+                  (reqArg' "FILE" Flag flagToList)
+               ]
             ++ map liftReplOption (replOptions showOrParseArgs)
     }
   where

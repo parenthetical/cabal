@@ -119,6 +119,7 @@ library
     Distribution.Simple.FileMonitor.Types
     Distribution.Simple.Flag
     Distribution.Simple.GHC
+    Distribution.Simple.GHC.ReplCall
     Distribution.Simple.Haddock
     Distribution.Simple.Glob
     Distribution.Simple.Glob.Internal
