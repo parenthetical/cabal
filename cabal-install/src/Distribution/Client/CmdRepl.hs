@@ -193,6 +193,7 @@ import Distribution.Simple.Program.Types
 import Distribution.Types.PackageName.Magic (fakePackageId)
 import System.Directory
   ( doesFileExist
+  , getTemporaryDirectory
   , getCurrentDirectory
   , listDirectory
   , makeAbsolute
@@ -521,7 +522,9 @@ targetedRepl
     -- Multi Repl implementation see: https://well-typed.com/blog/2023/03/cabal-multi-unit/ for
     -- a high-level overview about how everything fits together.
     if Set.size (distinctTargetComponents targets) > 1
-      then withTempDirectoryEx tempFileOptions distDir "multi-out" $ \dir' -> do
+      -- In the system's temporary directory, so a repl that is killed, as
+      -- ghcid kills it on a restart, doesn't leave the files in the project.
+      then getTemporaryDirectory >>= \temporaryDirectory -> withTempDirectoryEx tempFileOptions temporaryDirectory "cabal-multi-out" $ \dir' -> do
         -- multi target repl
         dir <- makeAbsolute dir'
         -- Modify the replOptions so that the ./Setup repl command will write options
@@ -606,7 +609,6 @@ targetedRepl
         runProjectPostBuildPhase verbosity baseCtx'' buildCtx' buildOutcomes
     where
       projectRoot = distProjectRootDirectory $ distDirLayout ctx
-      distDir = distDirectory $ distDirLayout ctx
 
       combine_search_paths paths =
         foldl' go Map.empty paths
