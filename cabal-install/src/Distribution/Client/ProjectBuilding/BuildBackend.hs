@@ -74,6 +74,7 @@ import Distribution.Simple.Program.Builtin (builtinPrograms)
 import Distribution.Simple.Program.Db (ProgramDb, restoreProgramDb, setProgramSearchPath)
 import Distribution.Simple.Errors (CabalException (RawSystemStdout))
 import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
+import Distribution.Simple.GHC.ReplCall (ReplCall)
 import Distribution.Simple.Setup (ConfigFlags (..))
 import Distribution.Simple.Utils (createDirectoryIfMissingVerbose, dieWithException, info, rawSystemProcAction, rawSystemStdInOut, rawSystemStdout)
 import Distribution.Solver.Types.ComponentPlan (ComponentPlan, ComponentPlanNode (..), PlanNodeKey, componentPlanRoots)
@@ -377,6 +378,11 @@ projectRelativePlan distDirLayout plan shared =
 -- the configuration that the backend used to build it. 'Nothing' for the
 -- inherited path leaves it in place; 'Just' replaces it, so that the programs
 -- cabal runs see the backend's programs rather than the host's.
+--
+-- For a repl of a unit whose Setup can write its GHCi call, the backend
+-- returns the call instead of a configuration and a build tree, with the
+-- store paths of what the call reads: the directory of the build products
+-- in the dist layout, and the extra-source objects by their path in the call.
 data BuildBackendEnvironment = BuildBackendEnvironment
   { buildBackendInheritedPath :: Maybe FilePath
   , buildBackendProgramDirectories :: [FilePath]
@@ -387,6 +393,9 @@ data BuildBackendEnvironment = BuildBackendEnvironment
   , buildBackendConfigurationFile :: Maybe FilePath
   , buildBackendConfiguredBuildTree :: Maybe FilePath
   , buildBackendHaddockDirectory :: Maybe FilePath
+  , buildBackendReplCall :: Maybe ReplCall
+  , buildBackendReplBuildProducts :: Maybe FilePath
+  , buildBackendReplBuiltObjects :: [(FilePath, FilePath)]
   }
   deriving (Generic)
 
@@ -394,14 +403,27 @@ instance Binary BuildBackendEnvironment
 instance Structured BuildBackendEnvironment
 
 instance Semigroup BuildBackendEnvironment where
-  BuildBackendEnvironment inherited programs variables includes libs database configuration buildTree haddockDirectory <> BuildBackendEnvironment inherited' programs' variables' includes' libs' database' configuration' buildTree' haddockDirectory' =
-    BuildBackendEnvironment (inherited <|> inherited') (programs <> programs') (variables <> variables') (includes <> includes') (libs <> libs') (database <|> database') (configuration <|> configuration') (buildTree <|> buildTree') (haddockDirectory <|> haddockDirectory')
+  earlier <> later =
+    BuildBackendEnvironment
+      { buildBackendInheritedPath = buildBackendInheritedPath earlier <|> buildBackendInheritedPath later
+      , buildBackendProgramDirectories = buildBackendProgramDirectories earlier <> buildBackendProgramDirectories later
+      , buildBackendVariables = buildBackendVariables earlier <> buildBackendVariables later
+      , buildBackendExtraIncludeDirectories = buildBackendExtraIncludeDirectories earlier <> buildBackendExtraIncludeDirectories later
+      , buildBackendExtraLibDirectories = buildBackendExtraLibDirectories earlier <> buildBackendExtraLibDirectories later
+      , buildBackendPackageDatabase = buildBackendPackageDatabase earlier <|> buildBackendPackageDatabase later
+      , buildBackendConfigurationFile = buildBackendConfigurationFile earlier <|> buildBackendConfigurationFile later
+      , buildBackendConfiguredBuildTree = buildBackendConfiguredBuildTree earlier <|> buildBackendConfiguredBuildTree later
+      , buildBackendHaddockDirectory = buildBackendHaddockDirectory earlier <|> buildBackendHaddockDirectory later
+      , buildBackendReplCall = buildBackendReplCall earlier <|> buildBackendReplCall later
+      , buildBackendReplBuildProducts = buildBackendReplBuildProducts earlier <|> buildBackendReplBuildProducts later
+      , buildBackendReplBuiltObjects = buildBackendReplBuiltObjects earlier <> buildBackendReplBuiltObjects later
+      }
 
 instance Monoid BuildBackendEnvironment where
   mempty = noBuildBackendEnvironment
 
 noBuildBackendEnvironment :: BuildBackendEnvironment
-noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing Nothing Nothing
+noBuildBackendEnvironment = BuildBackendEnvironment Nothing [] [] [] [] Nothing Nothing Nothing Nothing Nothing Nothing []
 
 -- | The configure flags with the backend's include and lib directories
 -- added, which Cabal also records in a library's registration.

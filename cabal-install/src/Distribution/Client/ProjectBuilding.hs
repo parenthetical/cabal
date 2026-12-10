@@ -102,7 +102,7 @@ import Distribution.Types.UnqualComponentName (UnqualComponentName)
 
 import Distribution.Client.ProjectBuilding.PackageFileMonitor
 import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPurpose (..))
-import Distribution.Client.ProjectBuilding.UnpackedPackage (BuildBackendReplRuntime (..), BuildBackendUnitRuntime (..), annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, runBuildBackendUnitTargets)
+import Distribution.Client.ProjectBuilding.UnpackedPackage (BuildBackendReplRuntime (..), BuildBackendUnitRuntime (..), annotateFailureNoLog, buildAndInstallUnpackedPackage, buildInplaceUnpackedPackage, runBuildBackendReplCall, runBuildBackendUnitTargets)
 
 ------------------------------------------------------------------------------
 
@@ -509,38 +509,43 @@ runBuildBackendTargets verbosity distDirLayout installDirTemplates plan shared b
               | hasReplTargets elab = BuildBackendRepl
               | otherwise = BuildBackendTestBenchmark
         environment <- annotateFailureNoLog ConfigureFailed $ unitEnvironment purpose (elabUnitId elab)
-        backendTestRuntime <-
-          if hasTestOrBenchmarkTargets elab
-            then annotateFailureNoLog ConfigureFailed $ do
-              configurationFile <- requireConfiguration environment
-              executablePaths <- for (testAndBenchmarkComponents elab) $ \component ->
-                unitExecutable elab component
-              case executablePaths of
-                [] -> fail "the build backend did not return a test or benchmark executable"
-                executablePath : _ ->
-                  return $ Just BuildBackendUnitRuntime
-                    { buildBackendUnitConfigurationFile = configurationFile
-                    , buildBackendUnitExecutableDirectory = takeDirectory executablePath
-                    , buildBackendUnitExecutablePaths = executablePaths
+        case buildBackendReplCall environment of
+          -- The backend built what the unit's GHCi call reads.
+          Just replCall | hasReplTargets elab ->
+            runBuildBackendReplCall verbosity distDirLayout buildSettings shared plan elab environment replCall srcdir
+          _ -> do
+            backendTestRuntime <-
+              if hasTestOrBenchmarkTargets elab
+                then annotateFailureNoLog ConfigureFailed $ do
+                  configurationFile <- requireConfiguration environment
+                  executablePaths <- for (testAndBenchmarkComponents elab) $ \component ->
+                    unitExecutable elab component
+                  case executablePaths of
+                    [] -> fail "the build backend did not return a test or benchmark executable"
+                    executablePath : _ ->
+                      return $ Just BuildBackendUnitRuntime
+                        { buildBackendUnitConfigurationFile = configurationFile
+                        , buildBackendUnitExecutableDirectory = takeDirectory executablePath
+                        , buildBackendUnitExecutablePaths = executablePaths
+                        }
+                else return Nothing
+            backendReplRuntime <-
+              if hasReplTargets elab
+                then annotateFailureNoLog ConfigureFailed $ do
+                  configurationFile <- requireConfiguration environment
+                  configuredBuildTree <-
+                    maybe
+                      (fail "the build backend did not return the unit's configured build tree")
+                      return
+                      (buildBackendConfiguredBuildTree environment)
+                  return $ Just BuildBackendReplRuntime
+                    { buildBackendReplConfigurationFile = configurationFile
+                    , buildBackendReplConfiguredBuildTree = configuredBuildTree
                     }
-            else return Nothing
-        backendReplRuntime <-
-          if hasReplTargets elab
-            then annotateFailureNoLog ConfigureFailed $ do
-              configurationFile <- requireConfiguration environment
-              configuredBuildTree <-
-                maybe
-                  (fail "the build backend did not return the unit's configured build tree")
-                  return
-                  (buildBackendConfiguredBuildTree environment)
-              return $ Just BuildBackendReplRuntime
-                { buildBackendReplConfigurationFile = configurationFile
-                , buildBackendReplConfiguredBuildTree = configuredBuildTree
-                }
-            else return Nothing
-        let distdir = distBuildDirectory distDirLayout (elabDistDirParams shared elab)
-            builddir = makeSymbolicPath (makeRelative (normalise srcdir) distdir)
-        runBuildBackendUnitTargets verbosity distDirLayout installDirTemplates buildSettings shared plan (ReadyPackage elab) backendTestRuntime backendReplRuntime environment (makeSymbolicPath srcdir) builddir
+                else return Nothing
+            let distdir = distBuildDirectory distDirLayout (elabDistDirParams shared elab)
+                builddir = makeSymbolicPath (makeRelative (normalise srcdir) distdir)
+            runBuildBackendUnitTargets verbosity distDirLayout installDirTemplates buildSettings shared plan (ReadyPackage elab) backendTestRuntime backendReplRuntime environment (makeSymbolicPath srcdir) builddir
   let builtOutcomes =
         Map.fromList
           [ (elabUnitId elab, Right backendBuiltResult)

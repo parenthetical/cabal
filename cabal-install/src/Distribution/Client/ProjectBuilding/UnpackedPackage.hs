@@ -17,6 +17,7 @@ module Distribution.Client.ProjectBuilding.UnpackedPackage
   ( buildInplaceUnpackedPackage
   , buildAndInstallUnpackedPackage
   , runBuildBackendUnitTargets
+  , runBuildBackendReplCall
   , BuildBackendUnitRuntime (..)
   , BuildBackendReplRuntime (..)
 
@@ -86,7 +87,7 @@ import Distribution.Simple.BuildPaths (haddockDirName)
 import Distribution.Simple.Command (CommandUI)
 import Distribution.Simple.Compiler
   ( PackageDBStackCWD
-  , PackageDBX (SpecificPackageDB)
+  , PackageDBX (GlobalPackageDB, SpecificPackageDB)
   , coercePackageDBStack
   )
 import qualified Distribution.Simple.Configure as Cabal
@@ -120,6 +121,13 @@ import Distribution.Client.ProjectBuilding.PackageFileMonitor
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS.Char8
+import qualified Data.Map as Map
+import qualified Data.Text as Text
+import qualified Distribution.Compat.Binary as Binary
+import Distribution.Compat.ResponseFile (escapeArgs)
+import Distribution.Simple.GHC.ReplCall (ReplCall (..), ReplCallRoots (..), relocateReplCall, replCallUnitArguments)
+import Distribution.Simple.Program.GHC (GhcCall (..), GhcOptions (..), runReplProgram)
+import System.Environment (lookupEnv)
 import qualified Data.List.NonEmpty as NE
 
 import Control.Concurrent.STM (TVar, atomically, modifyTVar, newTVarIO)
@@ -127,7 +135,7 @@ import Control.Exception (ErrorCall, Handler (..), SomeAsyncException, assert, c
 import Data.IORef (newIORef, readIORef, writeIORef)
 import GHC.Clock (getMonotonicTime)
 import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, getPermissions, listDirectory, pathIsSymbolicLink, removePathForcibly, setOwnerWritable, setPermissions)
-import System.FilePath (dropDrive, normalise, takeDirectory, takeFileName, (<.>), (</>))
+import System.FilePath (dropDrive, normalise, searchPathSeparator, takeDirectory, takeFileName, (<.>), (</>))
 import System.IO (Handle, IOMode (AppendMode), withFile)
 import System.Semaphore (SemaphoreIdentifier)
 import Text.Printf (printf)
@@ -1091,6 +1099,89 @@ runBuildBackendUnitTargets verbosity distDirLayout installDirTemplates buildSett
       , buildResultTests = TestsNotTried
       , buildResultLogFile = Nothing
       , buildResultBenchmark = deferredBenchmark
+      }
+
+-- | Start GHCi for a unit with the GHCi call that the backend returned, or
+-- write the unit's file for a multi-repl session. Nothing is copied or
+-- compiled on the host: GHCi runs in the package directory, reads the
+-- build products from the store and writes to the unit's dist directory.
+runBuildBackendReplCall
+  :: Verbosity
+  -> DistDirLayout
+  -> BuildTimeSettings
+  -> ElaboratedSharedConfig
+  -> ElaboratedInstallPlan
+  -> ElaboratedConfiguredPackage
+  -> BuildBackendEnvironment
+  -> ReplCall
+  -> FilePath
+  -- ^ The package directory.
+  -> IO BuildResult
+runBuildBackendReplCall verbosity distDirLayout buildSettings shared plan elab environment replCall packageDirectory = do
+  buildProducts <-
+    maybe
+      (annotateFailureNoLog ConfigureFailed $ fail "the build backend returned a repl call without its build products")
+      return
+      (buildBackendReplBuildProducts environment)
+  inheritedPath <- maybe (fromMaybe "" <$> lookupEnv "PATH") return (buildBackendInheritedPath environment)
+  let outputDirectory = distBuildDirectory distDirLayout (elabDistDirParams shared elab)
+      replOptions = pkgConfigReplOptions shared
+      roots =
+        ReplCallRoots
+          { replRootBuiltObjects = Map.fromList (buildBackendReplBuiltObjects environment)
+          , replRootBuildProducts = buildProducts
+          , replRootOutputDirectory = outputDirectory
+          , replRootPackageDatabases =
+              GlobalPackageDB : [SpecificPackageDB (makeSymbolicPath database) | database <- maybeToList (buildBackendPackageDatabase environment)]
+          }
+      relocated = relocateReplCall roots replCall
+      relocatedGhcCall = replCallGhc relocated
+      loadsModules = Cabal.replOptionsNoLoad replOptions /= Cabal.Flag True
+      ghcOptions =
+        (ghcCallOptions relocatedGhcCall)
+          { ghcOptExtra = ghcOptExtra (ghcCallOptions relocatedGhcCall) <> map Text.pack (Cabal.replOptionsFlags replOptions)
+          , ghcOptInputModules = if loadsModules then ghcOptInputModules (ghcCallOptions relocatedGhcCall) else mempty
+          , ghcOptInputFiles = if loadsModules then ghcOptInputFiles (ghcCallOptions relocatedGhcCall) else mempty
+          }
+      replCallWithUserOptions = relocated{replCallGhc = relocatedGhcCall{ghcCallOptions = ghcOptions}}
+      programSearchPath =
+        buildBackendProgramDirectories environment
+          ++ elabExeDependencyPaths elab
+          ++ elabProgramPathExtra elab
+          ++ [inheritedPath]
+      ghcWithEnvironment =
+        (ghcCallProgram relocatedGhcCall)
+          { programOverrideEnv =
+              ("PATH", Just (intercalate [searchPathSeparator] programSearchPath))
+                : [(name, Just value) | (name, value) <- buildBackendVariables environment]
+                ++ dataDirsEnvironmentForPlan distDirLayout plan
+          }
+      unitName = prettyShow (elabUnitId elab)
+  createDirectoryIfMissingVerbose verbosity True outputDirectory
+  case Cabal.replOptionsFlagOutput replOptions of
+    Cabal.NoFlag ->
+      runReplProgram
+        (Cabal.flagToMaybe (Cabal.replWithRepl replOptions))
+        TempFileOptions{optKeepTempFiles = buildSettingKeepTempFiles buildSettings}
+        verbosity
+        ghcWithEnvironment
+        (ghcCallCompiler relocatedGhcCall)
+        (ghcCallPlatform relocatedGhcCall)
+        (Just (makeSymbolicPath packageDirectory))
+        ghcOptions
+    Cabal.Flag unitFilesDirectory -> do
+      unitArguments <-
+        either (dieWithException verbosity) return $
+          replCallUnitArguments (Just packageDirectory) replCallWithUserOptions
+      createDirectoryIfMissing True (unitFilesDirectory </> "paths")
+      LBS.writeFile (unitFilesDirectory </> "paths" </> unitName) (Binary.encode ghcWithEnvironment)
+      LBS.writeFile (unitFilesDirectory </> unitName) (toUTF8LBS (escapeArgs unitArguments))
+  return
+    BuildResult
+      { buildResultDocs = DocsNotTried
+      , buildResultTests = TestsNotTried
+      , buildResultLogFile = Nothing
+      , buildResultBenchmark = Nothing
       }
 
 --------------------------------------------------------------------------------
