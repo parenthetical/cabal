@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE TupleSections #-}
 
 -- | What a build backend does once cabal has a plan. The toolchain stays
@@ -31,13 +32,14 @@ import Distribution.Client.ProjectBuilding.BuildBackend
 import Distribution.Client.ProjectBuilding.Types (BuildOutcomes, BuildStatus (..), BuildStatusMap)
 import Distribution.Client.ProjectConfig.Types (BuildTimeSettings (..), ProjectConfig)
 import Distribution.Client.ProjectPlanning (ComponentPlan, binDirectoryFor, projectInstallDirTemplates)
-import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
-import Distribution.Package (UnitId)
+import Distribution.Client.ProjectPlanning.Types (ComponentTarget (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
+import Distribution.Package (UnitId, packageId)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.BuildPaths (exeExtension, stubName)
 import qualified Distribution.Simple.InstallDirs as InstallDirs
-import Distribution.Simple.Utils (dieWithException)
-import Distribution.Types.ComponentNameOf (mkComponentNameOf)
+import Distribution.Simple.Utils (dieWithException, noticeNoWrap)
+import Distribution.Types.ComponentName (ComponentName (..))
+import Distribution.Types.ComponentNameOf (componentNameOfUnqual, mkComponentNameOf)
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
 import qualified Data.Map as Map
@@ -157,6 +159,7 @@ programBuildBackend backend = operations
                 result <-
                   maybe latestResult ProgramBuildBackendResult
                     <$> buildUnitsWithBackend verbosity distDirLayout backend componentPlan plan shared
+                noticeBuiltExecutables verbosity result shared plan
                 outcomes <-
                   runBuildBackendTargets
                     verbosity
@@ -188,5 +191,23 @@ programBuildBackend backend = operations
           InstallPlan.Installed _ -> BuildStatusInstalled
           InstallPlan.Configured _ -> BuildStatusBuildBackend
       )
+    -- The executables are only in the backend's result, not in the dist
+    -- directory, so the output names where each target went.
+    noticeBuiltExecutables verbosity result shared plan =
+      for_
+        [ (elab, componentName, component)
+        | InstallPlan.Configured elab <- InstallPlan.toList plan
+        , ComponentTarget componentName _ <- elabBuildTargets elab
+        , Just component <- [executableComponent componentName]
+        ]
+        $ \(elab, componentName, component) -> do
+          executable <- programExecutable verbosity result shared elab component
+          noticeNoWrap verbosity $
+            "Built " ++ prettyShow (packageId elab) ++ ":" ++ prettyShow componentName ++ " at " ++ executable
+    executableComponent = \case
+      CExeName name -> Just (componentNameOfUnqual name)
+      CTestName name -> Just (componentNameOfUnqual name)
+      CBenchName name -> Just (componentNameOfUnqual name)
+      _ -> Nothing
     programResult (ProgramBuildBackendResult path) = path
     programResult HostBuildBackendResult = error "programBuildBackend: the host backend's result"
