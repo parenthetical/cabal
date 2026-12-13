@@ -207,16 +207,23 @@ linkOrLoadComponent
           target
       _otherwise ->
         let
-          runGhcProg =
+          runGhcProg = runProgramWithResponseFile ghcProg
+          runProgramWithResponseFile program =
             runGHCWithResponseFile
               "ghc.rsp"
               Nothing
               tempFileOptions
               verbosity
-              ghcProg
+              program
               comp
               platform
               mbWorkDir
+          -- A plugin makes ghc load the linked objects into its
+          -- interpreter, which fails on objects without -fPIC. The flag
+          -- goes after programOverrideArgs, since those can name plugins too.
+          programLinkingObjects = case buildingWhatHaskellModules what of
+            UseBuiltHaskellModules -> ghcProg{programOverrideArgs = programOverrideArgs ghcProg ++ ["-fclear-plugins"]}
+            _ -> ghcProg
           platform = hostPlatform lbi
           comp = compiler lbi
           get_rpaths ways =
@@ -228,7 +235,7 @@ linkOrLoadComponent
               info verbosity "Linking..."
               let linkExeLike name = do
                     rpaths <- get_rpaths (Set.singleton wantedExeWay)
-                    linkExecutable (buildingWhatHaskellModules what) (exeMainModuleName bi) (linkerOpts rpaths) (wantedExeWay, buildOpts) targetDir name runGhcProg lbi
+                    linkExecutable (buildingWhatHaskellModules what) (exeMainModuleName bi) (linkerOpts rpaths) (wantedExeWay, buildOpts) targetDir name (runProgramWithResponseFile programLinkingObjects) lbi
               case component of
                 CLib _ lib -> do
                   let libWays = wantedLibWays isIndef
