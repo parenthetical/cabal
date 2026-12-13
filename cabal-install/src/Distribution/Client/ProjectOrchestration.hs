@@ -584,15 +584,24 @@ runProjectPostBuildPhase
                   ghcCompatVersion = compilerCompatVersion GHC compiler
                in maybe False (>= mkVersion [8, 4, 4]) ghcCompatVersion
 
-    when shouldWriteGhcEnvironment $
-      void $
-        writePlanGhcEnvironment
-          (distProjectRootDirectory distDirLayout)
+    when shouldWriteGhcEnvironment $ do
+      let buildBackend = projectBuildBackend (projectConfigShared projectConfig)
+      environmentPackages <-
+        buildBackendGhcEnvironment
+          (buildBackendOperations buildBackend)
+          verbosity
+          (projectBuildBackendResultWithoutBuilding buildBackend distDirLayout)
           distDirLayout
-          (buildBackendStore (projectBuildBackend (projectConfigShared projectConfig)) (cabalStoreDirLayout cabalDirLayout))
+          (cabalStoreDirLayout cabalDirLayout)
           elaboratedPlanOriginal
           elaboratedShared
           postBuildStatus
+          (distBuildBackendPackageDatabaseLink distDirLayout)
+      void $
+        writePlanGhcEnvironment
+          (distProjectRootDirectory distDirLayout)
+          elaboratedShared
+          environmentPackages
 
     -- Write the build reports
     writeBuildReports buildSettings bc elaboratedPlanToExecute buildOutcomes

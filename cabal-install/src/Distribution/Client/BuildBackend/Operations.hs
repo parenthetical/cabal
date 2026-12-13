@@ -25,17 +25,26 @@ import Distribution.Client.ProjectBuilding (rebuildTargets, rebuildTargetsDryRun
 import Distribution.Client.ProjectBuilding.BuildBackend
   ( BuildBackendEnvironment
   , BuildBackendPurpose
+  , PackageDatabaseAnswer (..)
   , buildUnitsWithBackend
   , noBuildBackendEnvironment
+  , readBuildBackendPackageDatabase
   , readBuildBackendUnitEnvironment
   )
 import Distribution.Client.ProjectBuilding.Types (BuildOutcomes, BuildStatus (..), BuildStatusMap)
 import Distribution.Client.ProjectConfig.Types (BuildTimeSettings (..), ProjectConfig)
+import Distribution.Client.ProjectPlanOutput
+  ( GhcEnvironmentPackages (..)
+  , PostBuildProjectStatus
+  , ghcEnvironmentFileLibraryCandidates
+  , hostGhcEnvironmentPackages
+  )
 import Distribution.Client.ProjectPlanning (ComponentPlan, binDirectoryFor, projectInstallDirTemplates)
-import Distribution.Client.ProjectPlanning.Types (ComponentTarget (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..))
+import Distribution.Client.ProjectPlanning.Types (ComponentTarget (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..), elabRequiresRegistration)
 import Distribution.Package (UnitId, packageId)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.BuildPaths (exeExtension, stubName)
+import Distribution.Simple.Compiler (PackageDBX (GlobalPackageDB, SpecificPackageDB))
 import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Distribution.Simple.Utils (dieWithException, noticeNoWrap)
 import Distribution.Types.ComponentName (ComponentName (..))
@@ -96,6 +105,19 @@ data BuildBackendOperations = BuildBackendOperations
       -> IO BuildBackendEnvironment
   -- ^ The artifacts and environment in which cabal runs a unit's tests,
   -- benchmarks or repl on the host.
+  , buildBackendGhcEnvironment
+      :: Verbosity
+      -> BuildBackendResult
+      -> DistDirLayout
+      -> StoreDirLayout
+      -> ElaboratedInstallPlan
+      -> ElaboratedSharedConfig
+      -> PostBuildProjectStatus
+      -> FilePath
+      -> IO GhcEnvironmentPackages
+  -- ^ The package databases and libraries of the project's GHC environment
+  -- file. A database that the backend makes is kept alive by a link at the
+  -- given path, next to the file.
   , buildBackendExecutable
       :: Verbosity
       -> BuildBackendResult
@@ -124,6 +146,8 @@ hostBuildBackend =
         (,HostBuildBackendResult)
           <$> rebuildTargets verbosity projectConfig distDirLayout storeDirLayout plan shared buildStatus buildSettings
     , buildBackendEnvironment = \_ _ _ _ _ _ _ _ -> return noBuildBackendEnvironment
+    , buildBackendGhcEnvironment = \_ _ distDirLayout storeDirLayout plan shared postBuildStatus _ ->
+        return (hostGhcEnvironmentPackages distDirLayout (Just storeDirLayout) shared plan postBuildStatus)
     , buildBackendExecutable = \_ _ distDirLayout storeDirLayout shared elab component ->
         let executable = unUnqualComponentName component
          in return (binDirectoryFor distDirLayout (Just storeDirLayout) shared elab executable </> executable)
@@ -173,6 +197,28 @@ programBuildBackend backend = operations
                 return (outcomes, result)
         , buildBackendEnvironment = \verbosity result distDirLayout componentPlan plan shared purpose unitId ->
             readBuildBackendUnitEnvironment verbosity distDirLayout backend (programResult result) componentPlan plan shared purpose unitId
+        , buildBackendGhcEnvironment = \verbosity result distDirLayout _ plan shared postBuildStatus databaseLink -> do
+            let candidates = ghcEnvironmentFileLibraryCandidates postBuildStatus
+                globalUnits = [Graph.nodeKey planUnit | planUnit@(InstallPlan.PreExisting _) <- candidates]
+                builtUnits =
+                  [ elabUnitId elab
+                  | planUnit <- candidates
+                  , elab <- case planUnit of
+                      InstallPlan.PreExisting _ -> []
+                      InstallPlan.Installed elab -> [elab]
+                      InstallPlan.Configured elab -> [elab]
+                  , elabRequiresRegistration elab
+                  ]
+            if null builtUnits
+              then return (GhcEnvironmentPackages [GlobalPackageDB] globalUnits)
+              else do
+                PackageDatabaseAnswer{packageDatabasePath, packageDatabaseUnits} <-
+                  readBuildBackendPackageDatabase verbosity distDirLayout backend (programResult result) plan shared builtUnits databaseLink
+                return
+                  GhcEnvironmentPackages
+                    { ghcEnvironmentPackageDbs = [GlobalPackageDB, SpecificPackageDB packageDatabasePath]
+                    , ghcEnvironmentUnits = globalUnits ++ packageDatabaseUnits
+                    }
         , buildBackendExecutable = \verbosity result _ _ shared elab component ->
             programExecutable verbosity result shared elab component
         , buildBackendExecutablePathsNeedBuild = True

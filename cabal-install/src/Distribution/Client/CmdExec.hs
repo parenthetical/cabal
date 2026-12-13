@@ -15,6 +15,11 @@ module Distribution.Client.CmdExec
   ) where
 
 import Distribution.Client.BuildBackend (buildBackendStore, projectBuildBackend)
+import Distribution.Client.BuildBackend.Operations
+  ( BuildBackendOperations (..)
+  , buildBackendOperations
+  , projectBuildBackendResultWithoutBuilding
+  )
 import Distribution.Client.DistDirLayout
   ( CabalDirLayout (..)
   , DistDirLayout (..)
@@ -48,7 +53,7 @@ import Distribution.Client.ProjectOrchestration
   , runProjectPreBuildPhase
   )
 import Distribution.Client.ProjectPlanOutput
-  ( PostBuildProjectStatus
+  ( GhcEnvironmentPackages
   , argsEquivalentOfGhcEnvironmentFile
   , createPackageEnvironmentAndArgs
   , updatePostBuildProjectStatus
@@ -106,6 +111,7 @@ import Prelude ()
 
 import qualified Data.Map as M
 import qualified Data.Set as S
+import System.FilePath ((</>))
 import Distribution.Client.Errors
 
 execCommand :: CommandUI (NixStyleFlags ())
@@ -190,12 +196,16 @@ execAction flags extraArgs globalFlags = do
     [] -> dieWithException verbosity SpecifyAnExecutable
     exe : args -> do
       (program, _) <- requireProgram verbosity (simpleProgram exe) programDb
-      let environmentPackageArgs =
-            argsEquivalentOfGhcEnvironmentFile
-              (elaboratedShared buildCtx)
+      let buildBackend = projectBuildBackend (projectConfigShared (projectConfig baseCtx))
+          environmentPackagesWithDatabaseLink =
+            buildBackendGhcEnvironment
+              (buildBackendOperations buildBackend)
+              verbosity
+              (projectBuildBackendResultWithoutBuilding buildBackend (distDirLayout baseCtx))
               (distDirLayout baseCtx)
-              (buildBackendStore (projectBuildBackend (projectConfigShared (projectConfig baseCtx))) (cabalStoreDirLayout (cabalDirLayout baseCtx)))
+              (cabalStoreDirLayout (cabalDirLayout baseCtx))
               (elaboratedPlanOriginal buildCtx)
+              (elaboratedShared buildCtx)
               buildStatus
           programIsConfiguredCompiler =
             matchCompilerPath
@@ -203,8 +213,10 @@ execAction flags extraArgs globalFlags = do
               program
 
       ( if envFilesSupported
-          then withTempEnvFile verbosity baseCtx buildCtx buildStatus
-          else \f -> f environmentPackageArgs []
+          then withTempEnvFile verbosity baseCtx buildCtx environmentPackagesWithDatabaseLink
+          else \f -> do
+            environmentPackages <- environmentPackagesWithDatabaseLink (distBuildBackendPackageDatabaseLink (distDirLayout baseCtx))
+            f (argsEquivalentOfGhcEnvironmentFile (elaboratedShared buildCtx) (distDirLayout baseCtx) environmentPackages) []
         )
         $ \argOverrides envOverrides -> do
           let program' =
@@ -242,30 +254,29 @@ matchCompilerPath elaboratedShared program =
 
 -- | Execute an action with a temporary .ghc.environment file reflecting the
 -- current environment. The action takes an environment containing the env
--- variable which points ghc to the file.
+-- variable which points ghc to the file. A package database that the build
+-- backend makes for the file is linked in the same temporary directory.
 withTempEnvFile
   :: Verbosity
   -> ProjectBaseContext
   -> ProjectBuildContext
-  -> PostBuildProjectStatus
+  -> (FilePath -> IO GhcEnvironmentPackages)
   -> ([String] -> [(String, Maybe String)] -> IO a)
   -> IO a
-withTempEnvFile verbosity baseCtx buildCtx buildStatus action = do
+withTempEnvFile verbosity baseCtx buildCtx environmentPackagesWithDatabaseLink action = do
   let tmpDirTemplate = distTempDirectory (distDirLayout baseCtx)
   createDirectoryIfMissingVerbose verbosity True tmpDirTemplate
   withTempDirectory
     tmpDirTemplate
     "environment."
     ( \tmpDir -> do
+        environmentPackages <- environmentPackagesWithDatabaseLink (tmpDir </> "package-db")
         (argOverrides, envOverrides) <-
           createPackageEnvironmentAndArgs
             verbosity
             tmpDir
-            (distDirLayout baseCtx)
-            (buildBackendStore (projectBuildBackend (projectConfigShared (projectConfig baseCtx))) (cabalStoreDirLayout (cabalDirLayout baseCtx)))
-            (elaboratedPlanToExecute buildCtx)
             (elaboratedShared buildCtx)
-            buildStatus
+            environmentPackages
         action argOverrides envOverrides
     )
 

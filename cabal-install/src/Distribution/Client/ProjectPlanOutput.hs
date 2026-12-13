@@ -10,6 +10,9 @@ module Distribution.Client.ProjectPlanOutput
     -- | Several outputs rely on having a general overview of
   , PostBuildProjectStatus (..)
   , updatePostBuildProjectStatus
+  , GhcEnvironmentPackages (..)
+  , hostGhcEnvironmentPackages
+  , ghcEnvironmentFileLibraryCandidates
   , createPackageEnvironmentAndArgs
   , writePlanGhcEnvironment
   , argsEquivalentOfGhcEnvironmentFile
@@ -822,30 +825,21 @@ writePackagesUpToDateCacheFile DistDirLayout{distProjectCacheFile} upToDate =
 createPackageEnvironmentAndArgs
   :: Verbosity
   -> FilePath
-  -> DistDirLayout
-  -> Maybe StoreDirLayout
-  -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
-  -> PostBuildProjectStatus
+  -> GhcEnvironmentPackages
   -> IO ([String], [(String, Maybe String)])
 createPackageEnvironmentAndArgs
   verbosity
   path
-  distDirLayout
-  storeDirLayout
-  elaboratedPlan
   elaboratedShared
-  buildStatus
+  environmentPackages
     | compilerFlavor (pkgConfigCompiler elaboratedShared) == GHC =
         do
           envFileM <-
             writePlanGhcEnvironment
               path
-              distDirLayout
-              storeDirLayout
-              elaboratedPlan
               elaboratedShared
-              buildStatus
+              environmentPackages
           case envFileM of
             Just envFile -> return (["-package-env=" ++ envFile], [("GHC_ENVIRONMENT", Just envFile)])
             Nothing -> do
@@ -861,22 +855,16 @@ createPackageEnvironmentAndArgs
 
 writePlanGhcEnvironment
   :: FilePath
-  -> DistDirLayout
-  -> Maybe StoreDirLayout
-  -> ElaboratedInstallPlan
   -> ElaboratedSharedConfig
-  -> PostBuildProjectStatus
+  -> GhcEnvironmentPackages
   -> IO (Maybe FilePath)
 writePlanGhcEnvironment
   path
-  distDirLayout
-  storeDirLayout
-  elaboratedInstallPlan
-  elaboratedShared@ElaboratedSharedConfig
+  ElaboratedSharedConfig
     { pkgConfigCompiler = compiler
     , pkgConfigPlatform = platform
     }
-  postBuildStatus
+  environmentPackages
     | compilerFlavor compiler == GHC
     , supportsPkgEnvFiles (getImplInfo compiler) =
         Just
@@ -884,35 +872,42 @@ writePlanGhcEnvironment
             path
             platform
             (compilerVersion compiler)
-            ( renderGhcEnvironmentFile
-                path
-                distDirLayout
-                storeDirLayout
-                elaboratedInstallPlan
-                elaboratedShared
-                postBuildStatus
-            )
+            (renderGhcEnvironmentFile path environmentPackages)
 -- TODO: [required eventually] support for writing user-wide package
 -- environments, e.g. like a global project, but we would not put the
 -- env file in the home dir, rather it lives under ~/.ghc/
 
-writePlanGhcEnvironment _ _ _ _ _ _ = return Nothing
+writePlanGhcEnvironment _ _ _ = return Nothing
+
+-- | The package databases and the units that a GHC environment file names.
+data GhcEnvironmentPackages = GhcEnvironmentPackages
+  { ghcEnvironmentPackageDbs :: PackageDBStackCWD
+  , ghcEnvironmentUnits :: [UnitId]
+  }
+
+-- | The environment of a plan that cabal built with its own per-unit
+-- phases: the up-to-date libraries, from the package databases that the
+-- plan's units were built with.
+hostGhcEnvironmentPackages
+  :: DistDirLayout
+  -> Maybe StoreDirLayout
+  -> ElaboratedSharedConfig
+  -> ElaboratedInstallPlan
+  -> PostBuildProjectStatus
+  -> GhcEnvironmentPackages
+hostGhcEnvironmentPackages distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan postBuildStatus =
+  GhcEnvironmentPackages
+    { ghcEnvironmentPackageDbs = selectGhcEnvironmentFilePackageDbs distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan
+    , ghcEnvironmentUnits = selectGhcEnvironmentFileLibraries postBuildStatus
+    }
 
 renderGhcEnvironmentFile
   :: FilePath
-  -> DistDirLayout
-  -> Maybe StoreDirLayout
-  -> ElaboratedInstallPlan
-  -> ElaboratedSharedConfig
-  -> PostBuildProjectStatus
+  -> GhcEnvironmentPackages
   -> [GhcEnvironmentFileEntry FilePath]
 renderGhcEnvironmentFile
   projectRootDir
-  distDirLayout
-  storeDirLayout
-  elaboratedInstallPlan
-  elaboratedShared
-  postBuildStatus =
+  GhcEnvironmentPackages{ghcEnvironmentPackageDbs, ghcEnvironmentUnits} =
     headerComment
       : simpleGhcEnvironmentFile packageDBs unitIds
     where
@@ -923,17 +918,13 @@ renderGhcEnvironmentFile
             ++ "But you still need to use cabal repl $target to get the environment\n"
             ++ "of specific components (libs, exes, tests etc) because each one can\n"
             ++ "have its own source dirs, cpp flags etc.\n\n"
-      unitIds = selectGhcEnvironmentFileLibraries postBuildStatus
-      packageDBs =
-        relativePackageDBPaths projectRootDir $
-          selectGhcEnvironmentFilePackageDbs distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan
+      unitIds = ghcEnvironmentUnits
+      packageDBs = relativePackageDBPaths projectRootDir ghcEnvironmentPackageDbs
 
 argsEquivalentOfGhcEnvironmentFile
   :: ElaboratedSharedConfig
   -> DistDirLayout
-  -> Maybe StoreDirLayout
-  -> ElaboratedInstallPlan
-  -> PostBuildProjectStatus
+  -> GhcEnvironmentPackages
   -> [String]
 argsEquivalentOfGhcEnvironmentFile elaboratedShared =
   case compilerId (pkgConfigCompiler elaboratedShared) of
@@ -944,28 +935,29 @@ argsEquivalentOfGhcEnvironmentFile elaboratedShared =
 argsEquivalentOfGhcEnvironmentFileGhc
   :: ElaboratedSharedConfig
   -> DistDirLayout
-  -> Maybe StoreDirLayout
-  -> ElaboratedInstallPlan
-  -> PostBuildProjectStatus
+  -> GhcEnvironmentPackages
   -> [String]
 argsEquivalentOfGhcEnvironmentFileGhc
-  elaboratedShared
+  _
   distDirLayout
-  storeDirLayout
-  elaboratedInstallPlan
-  postBuildStatus =
+  GhcEnvironmentPackages{ghcEnvironmentPackageDbs, ghcEnvironmentUnits} =
     clearPackageDbStackFlag
       ++ map Text.unpack (packageDbArgsDb packageDBs)
-      ++ foldMap packageIdFlag packageIds
+      ++ foldMap packageIdFlag ghcEnvironmentUnits
     where
       projectRootDir = distProjectRootDirectory distDirLayout
-      packageIds = selectGhcEnvironmentFileLibraries postBuildStatus
-      packageDBs =
-        relativePackageDBPaths projectRootDir $
-          selectGhcEnvironmentFilePackageDbs distDirLayout storeDirLayout elaboratedShared elaboratedInstallPlan
+      packageDBs = relativePackageDBPaths projectRootDir ghcEnvironmentPackageDbs
       -- TODO use proper flags? but packageDbArgsDb is private
       clearPackageDbStackFlag = ["-clear-package-db", "-global-package-db"]
       packageIdFlag uid = ["-package-id", prettyShow uid]
+
+-- | The units in the library dependency closure of the project's local
+-- packages, whatever their build status.
+ghcEnvironmentFileLibraryCandidates :: PostBuildProjectStatus -> [ElaboratedPlanPackage]
+ghcEnvironmentFileLibraryCandidates PostBuildProjectStatus{packagesLibDepGraph, packagesBuildLocal} =
+  case Graph.closure packagesLibDepGraph (Set.toList packagesBuildLocal) of
+    Nothing -> error "renderGhcEnvironmentFile: broken dep closure"
+    Just nodes -> [pkg | Graph.N pkg _ _ <- nodes]
 
 -- We're producing an environment for users to use in ghci, so of course
 -- that means libraries only (can't put exes into the ghc package env!).
@@ -1000,12 +992,11 @@ argsEquivalentOfGhcEnvironmentFileGhc
 -- to filter them out at the end.
 --
 selectGhcEnvironmentFileLibraries :: PostBuildProjectStatus -> [UnitId]
-selectGhcEnvironmentFileLibraries PostBuildProjectStatus{..} =
-  case Graph.closure packagesLibDepGraph (Set.toList packagesBuildLocal) of
-    Nothing -> error "renderGhcEnvironmentFile: broken dep closure"
-    Just nodes ->
-      [ pkgid | Graph.N pkg pkgid _ <- nodes, hasUpToDateLib pkg
-      ]
+selectGhcEnvironmentFileLibraries postBuildStatus@PostBuildProjectStatus{..} =
+  [ installedUnitId pkg
+  | pkg <- ghcEnvironmentFileLibraryCandidates postBuildStatus
+  , hasUpToDateLib pkg
+  ]
   where
     hasUpToDateLib planpkg = case planpkg of
       -- A pre-existing global lib

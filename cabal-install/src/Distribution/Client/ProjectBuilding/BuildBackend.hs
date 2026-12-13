@@ -30,7 +30,9 @@
 -- that @PROGRAM pkg-config-modules@ prints, for the C libraries that units
 -- find with pkg-config or list in @extra-libraries@. Tests, benchmarks,
 -- repls and haddocks use the artifacts in the 'BuildBackendEnvironment'
--- that @PROGRAM unit-environment@ prints.
+-- that @PROGRAM unit-environment@ prints. A GHC environment file, which
+-- @cabal exec@ and @--write-ghc-environment-files@ write, names the package
+-- database that @PROGRAM package-database@ prints.
 module Distribution.Client.ProjectBuilding.BuildBackend
   ( buildUnitsWithBackend
   , BuildUnitsRequest (..)
@@ -38,6 +40,9 @@ module Distribution.Client.ProjectBuilding.BuildBackend
   , installExecutableWithBackend
   , InstallExecutableRequest (..)
   , UnitEnvironmentRequest (..)
+  , PackageDatabaseRequest (..)
+  , PackageDatabaseAnswer (..)
+  , readBuildBackendPackageDatabase
   , BuildBackendPurpose (..)
   , BuildBackendPkgConfigModules (..)
   , readBuildBackendPkgConfigDb
@@ -336,6 +341,62 @@ data UnitEnvironmentRequest = UnitEnvironmentRequest
 
 instance Binary UnitEnvironmentRequest
 instance Structured UnitEnvironmentRequest
+
+-- | What cabal writes to the standard input of @PROGRAM package-database@:
+-- the plan's shared config, a build's result, the library units that a GHC
+-- environment file names, and the link that keeps the database alive.
+data PackageDatabaseRequest = PackageDatabaseRequest
+  { packageDatabaseSharedConfig :: ElaboratedSharedConfig
+  , packageDatabaseResult :: FilePath
+  , packageDatabaseRequestedUnits :: [UnitId]
+  , packageDatabaseLink :: FilePath
+  }
+  deriving (Generic)
+
+instance Binary PackageDatabaseRequest
+instance Structured PackageDatabaseRequest
+
+-- | What @PROGRAM package-database@ writes to its standard output: the
+-- database and the requested units that it has entries for. A unit that the
+-- result doesn't have isn't in the database.
+data PackageDatabaseAnswer = PackageDatabaseAnswer
+  { packageDatabasePath :: FilePath
+  , packageDatabaseUnits :: [UnitId]
+  }
+  deriving (Generic)
+
+instance Binary PackageDatabaseAnswer
+instance Structured PackageDatabaseAnswer
+
+-- | Ask the build backend for one package database with the entries of the
+-- given units in a build's result. The link keeps it alive.
+readBuildBackendPackageDatabase
+  :: Verbosity
+  -> DistDirLayout
+  -> FilePath
+  -- ^ The build backend.
+  -> FilePath
+  -- ^ The build's result.
+  -> ElaboratedInstallPlan
+  -> ElaboratedSharedConfig
+  -> [UnitId]
+  -> FilePath
+  -> IO PackageDatabaseAnswer
+readBuildBackendPackageDatabase verbosity distDirLayout backend buildResult plan shared units link = do
+  let (_, requestShared) = projectRelativePlan distDirLayout plan shared
+      request = PackageDatabaseRequest requestShared buildResult units link
+  createDirectoryIfMissingVerbose verbosity True (takeDirectory link)
+  (output, errors, exitCode) <-
+    rawSystemStdInOut
+      verbosity
+      backend
+      ["package-database"]
+      (Just (distProjectRootDirectory distDirLayout))
+      Nothing
+      (Just (IODataBinary (structuredEncode request)))
+      IODataModeBinary
+  when (exitCode /= ExitSuccess) $ dieWithException verbosity $ RawSystemStdout errors
+  decodeBuildBackendAnswer verbosity backend output
 
 -- | The plan with the paths that cabal derives from the project's
 -- directory made relative to it.

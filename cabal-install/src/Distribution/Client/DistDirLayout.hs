@@ -141,6 +141,9 @@ data DistDirLayout = DistDirLayout
   -- ^ The link that keeps the build backend's compiler description.
   , distBuildBackendResultLink :: FilePath
   -- ^ The link that keeps the outputs of the build backend's latest build.
+  , distBuildBackendPackageDatabaseLink :: FilePath
+  -- ^ The link that keeps the package database that the project's GHC
+  -- environment file names when a build backend builds the project.
   }
 
 -- | The layout of a cabal nix-style store.
@@ -302,6 +305,9 @@ defaultDistDirLayout projectRoot mdistDirectory haddockOutputDir =
 
     distBuildBackendResultLink :: FilePath
     distBuildBackendResultLink = distDirectory </> "build-backend" </> "result"
+
+    distBuildBackendPackageDatabaseLink :: FilePath
+    distBuildBackendPackageDatabaseLink = distDirectory </> "build-backend" </> "package-db"
 
 defaultStoreDirLayout :: FilePath -> StoreDirLayout
 defaultStoreDirLayout storeRoot =
