@@ -40,7 +40,7 @@ import Distribution.Client.ProjectPlanOutput
   , hostGhcEnvironmentPackages
   )
 import Distribution.Client.ProjectPlanning (ComponentPlan, binDirectoryFor, projectInstallDirTemplates)
-import Distribution.Client.ProjectPlanning.Types (ComponentTarget (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..), elabRequiresRegistration)
+import Distribution.Client.ProjectPlanning.Types (ComponentTarget (..), ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..), elabRequiresRegistration)
 import Distribution.Package (UnitId, packageId)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.BuildPaths (exeExtension, stubName)
@@ -244,12 +244,19 @@ programBuildBackend backend = operations
         [ (elab, componentName, component)
         | InstallPlan.Configured elab <- InstallPlan.toList plan
         , ComponentTarget componentName _ <- elabBuildTargets elab
+        , buildsComponent elab componentName
         , Just component <- [executableComponent componentName]
         ]
         $ \(elab, componentName, component) -> do
           executable <- programExecutable verbosity result shared elab component
           noticeNoWrap verbosity $
             "Built " ++ prettyShow (packageId elab) ++ ":" ++ prettyShow componentName ++ " at " ++ executable
+    -- Planning gives every unit of a package with reverse executable
+    -- dependencies a target for the executable named after the package,
+    -- and a component's build ignores targets of other components.
+    buildsComponent elab componentName = case elabPkgOrComp elab of
+      ElabPackage _ -> True
+      ElabComponent component -> compComponentName component == Just componentName
     executableComponent = \case
       CExeName name -> Just (componentNameOfUnqual name)
       CTestName name -> Just (componentNameOfUnqual name)
